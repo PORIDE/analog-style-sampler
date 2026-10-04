@@ -2,6 +2,7 @@ import React, { useState, useRef, useEffect } from 'react';
 import { X, Repeat, Mic, Square } from 'lucide-react';
 import { PadState } from '../types';
 import { Knob } from './Knob';
+import { createAudioRecorder, recordingAudioConstraints } from '../audio/recording';
 
 interface Props {
   pad: PadState;
@@ -37,9 +38,13 @@ export const PadSettingsModal: React.FC<Props> = ({ pad, onClose, onUpdate, onCl
   const audioChunksRef = useRef<Blob[]>([]);
 
   const startRecording = async () => {
+    if (mediaRecorderRef.current?.state === 'recording') return;
+
+    let stream: MediaStream | null = null;
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      const mediaRecorder = new MediaRecorder(stream);
+      stream = await navigator.mediaDevices.getUserMedia({ audio: recordingAudioConstraints });
+      const activeStream = stream;
+      const { recorder: mediaRecorder, mimeType, extension } = createAudioRecorder(activeStream);
       mediaRecorderRef.current = mediaRecorder;
       audioChunksRef.current = [];
 
@@ -50,23 +55,28 @@ export const PadSettingsModal: React.FC<Props> = ({ pad, onClose, onUpdate, onCl
       };
 
       mediaRecorder.onstop = () => {
-        const audioBlob = new Blob(audioChunksRef.current, { type: 'audio/webm' });
-        const file = new File([audioBlob], `録音_${new Date().toISOString().slice(11,19)}.webm`, { type: 'audio/webm' });
+        const audioBlob = new Blob(audioChunksRef.current, { type: mimeType });
+        const file = new File([audioBlob], `録音_${new Date().toISOString().slice(11,19)}.${extension}`, { type: mimeType });
         onRecord(file);
         setName(file.name);
-        stream.getTracks().forEach(track => track.stop());
+        activeStream.getTracks().forEach(track => track.stop());
+        mediaRecorderRef.current = null;
+        setIsRecording(false);
       };
 
       mediaRecorder.start();
       setIsRecording(true);
     } catch (err) {
+      stream?.getTracks().forEach(track => track.stop());
+      mediaRecorderRef.current = null;
+      setIsRecording(false);
       console.error('Mic access denied or error:', err);
       alert('マイクへのアクセスが拒否されたか、エラーが発生しました。');
     }
   };
 
   const stopRecording = () => {
-    if (mediaRecorderRef.current && isRecording) {
+    if (mediaRecorderRef.current?.state === 'recording' && isRecording) {
       mediaRecorderRef.current.stop();
       setIsRecording(false);
     }
@@ -211,7 +221,14 @@ export const PadSettingsModal: React.FC<Props> = ({ pad, onClose, onUpdate, onCl
       <div className="bg-[#16161a] border border-[#3f3f46] rounded-xl w-full max-w-2xl flex flex-col shadow-2xl h-full md:h-auto max-h-[95dvh]">
         <div className="flex justify-between items-center p-3 md:p-4 border-b border-[#3f3f46] shrink-0">
           <h2 className="text-sm md:text-lg font-bold text-white">パッド {pad.id + 1} の設定</h2>
-          <button onClick={onClose} className="text-[#a1a1aa] hover:text-white p-1"><X size={20} /></button>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="閉じる"
+            className="min-w-11 min-h-11 flex items-center justify-center text-[#a1a1aa] hover:text-white p-1"
+          >
+            <X size={20} />
+          </button>
         </div>
         
         <div className="p-3 md:p-6 flex flex-col gap-4 md:gap-6 overflow-y-auto custom-scrollbar flex-1">

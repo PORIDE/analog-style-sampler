@@ -20,12 +20,17 @@ export const Fader: React.FC<FaderProps> = React.memo(({ value, onChange, isMast
 
     const updateValue = (clientX: number, clientY: number) => {
       const rect = track.getBoundingClientRect();
-      const trackHeight = rect.height - 32;
-      
-      let y = clientY - rect.top - 16;
-
-      y = Math.max(0, Math.min(y, trackHeight));
-      const percentage = 1 - (y / trackHeight);
+      const isRotated = window.matchMedia("(orientation: portrait)").matches;
+      const trackLength = (isRotated ? rect.width : rect.height) - 32;
+      const position = isRotated
+        ? clientX - rect.left - 16
+        : clientY - rect.top - 16;
+      const clampedPosition = Math.max(0, Math.min(position, trackLength));
+      // The portrait layout rotates the entire app clockwise, so the
+      // physical horizontal axis runs from the low to high end.
+      const percentage = isRotated
+        ? clampedPosition / trackLength
+        : 1 - (clampedPosition / trackLength);
       const newValue = min + percentage * (max - min);
       onChange(newValue);
     };

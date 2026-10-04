@@ -10,6 +10,8 @@ interface PadProps {
   onPointerUp: (e: React.PointerEvent, id: number) => void;
   onSettingsClick: (id: number) => void;
   onFileLoad: (id: number, file: File) => void;
+  onDragOver: (e: React.DragEvent) => void;
+  onDrop: (e: React.DragEvent, id: number) => void;
   onStartRecording: (padId: number) => void;
   onStopRecording: () => void;
   onAddToCue: (padId: number) => void;
@@ -22,6 +24,8 @@ export const Pad: React.FC<PadProps> = ({
   onPointerUp,
   onSettingsClick,
   onFileLoad,
+  onDragOver,
+  onDrop,
   onStartRecording,
   onStopRecording,
   onAddToCue
@@ -44,6 +48,8 @@ export const Pad: React.FC<PadProps> = ({
   return (
     <div 
       className="flex flex-col relative h-full" 
+      onDragOver={onDragOver}
+      onDrop={(e) => onDrop(e, pad.id)}
       onContextMenu={(e) => { 
         e.preventDefault(); 
         setMenuPos({ x: e.clientX, y: e.clientY });
@@ -112,12 +118,21 @@ export const Pad: React.FC<PadProps> = ({
                 )}
               </div>
               <div className="flex gap-1 items-center shrink-0">
-                <div 
+                <button
+                  type="button"
+                  aria-label={`パッド ${pad.id + 1} の設定`}
                   onPointerDown={(e) => { e.stopPropagation(); onSettingsClick(pad.id); }}
-                  className="p-1 px-1.5 rounded-lg bg-black/40 border border-white/10 hover:bg-black/60 transition-colors cursor-pointer backdrop-blur-sm"
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      onSettingsClick(pad.id);
+                    }
+                  }}
+                  className="min-w-11 min-h-11 md:min-w-0 md:min-h-0 p-1 px-1.5 flex items-center justify-center rounded-lg bg-black/40 border border-white/10 hover:bg-black/60 transition-colors cursor-pointer backdrop-blur-sm"
                 >
                   <Settings size={12} className={pad.isPlaying ? '' : 'text-[#718096]'} style={pad.isPlaying ? { color: activeColor } : {}} />
-                </div>
+                </button>
               </div>
             </div>
             <div className="relative z-20 mt-auto">
@@ -133,11 +148,20 @@ export const Pad: React.FC<PadProps> = ({
           </>
         ) : (
           <>
-            <div 
+            <div
+              role="button"
+              tabIndex={0}
+              aria-label={`パッド ${pad.id + 1} に音声ファイルを読み込む`}
               className="flex-1 flex flex-col items-center justify-center relative z-10"
               onPointerDown={(e) => { 
                   e.stopPropagation(); 
                   document.getElementById(`file-${pad.id}`)?.click(); 
+              }}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' || e.key === ' ') {
+                  e.preventDefault();
+                  document.getElementById(`file-${pad.id}`)?.click();
+                }
               }}
             >
               <div className="absolute inset-0 bg-radial-[at_center] from-white/2 opacity-[0.02] pointer-events-none" />
@@ -148,20 +172,38 @@ export const Pad: React.FC<PadProps> = ({
             <div className="flex justify-end items-start relative z-10">
               <div className="flex gap-1 items-center">
                 {isRecording ? (
-                  <div 
+                  <button
+                    type="button"
+                    aria-label="録音を停止"
                     onPointerDown={(e) => { e.stopPropagation(); onStopRecording(); }}
-                    className="bg-red-500 p-1.5 rounded-lg text-white shadow-[0_0_10px_rgba(239,68,68,0.5)] cursor-pointer"
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        onStopRecording();
+                      }
+                    }}
+                    className="bg-red-500 min-w-11 min-h-11 md:min-w-0 md:min-h-0 p-1.5 flex items-center justify-center rounded-lg text-white shadow-[0_0_10px_rgba(239,68,68,0.5)] cursor-pointer"
                   >
                     <Square size={12} className="fill-current" />
-                  </div>
+                  </button>
                 ) : (
-                  <div 
+                  <button
+                    type="button"
+                    aria-label="マイク録音"
                     onPointerDown={(e) => { e.stopPropagation(); onStartRecording(pad.id); }}
-                    className="p-1.5 rounded-xl bg-[#0a0a0c]/50 border border-[#3f3f46]/20 hover:bg-green-500/10 hover:text-green-500 hover:border-green-500/50 transition-all cursor-pointer text-[#3f3f46]"
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        onStartRecording(pad.id);
+                      }
+                    }}
+                    className="min-w-11 min-h-11 md:min-w-0 md:min-h-0 p-1.5 flex items-center justify-center rounded-xl bg-[#0a0a0c]/50 border border-[#3f3f46]/20 hover:bg-green-500/10 hover:text-green-500 hover:border-green-500/50 transition-all cursor-pointer text-[#3f3f46]"
                     title="マイク録音"
                   >
                     <Mic size={14} />
-                  </div>
+                  </button>
                 )}
               </div>
             </div>

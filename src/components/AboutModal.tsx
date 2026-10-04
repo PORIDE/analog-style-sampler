@@ -12,7 +12,14 @@ export const AboutModal: React.FC<Props> = ({ onClose, onStartTour }) => {
       <div className="bg-[#16161a] border border-[#3f3f46] rounded-xl w-full max-w-2xl flex flex-col shadow-2xl max-h-[90vh]">
         <div className="flex justify-between items-center p-4 border-b border-[#3f3f46] shrink-0">
           <h2 className="text-xl font-bold text-white"><span className="text-[#f59e8b] tracking-tighter">CuePlay</span>とは</h2>
-          <button onClick={onClose} className="text-[#a1a1aa] hover:text-white"><X size={24} /></button>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="閉じる"
+            className="min-w-11 min-h-11 flex items-center justify-center text-[#a1a1aa] hover:text-white"
+          >
+            <X size={24} />
+          </button>
         </div>
         
         <div className="p-6 flex flex-col gap-6 text-[#a1a1aa] overflow-y-auto custom-scrollbar">

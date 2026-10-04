@@ -6,7 +6,7 @@
   }
 }
 
-/* Auto-rotate app to landscape when in portrait mode */
+/* Keep the sampler landscape-oriented on portrait mobile screens. */
 @media screen and (orientation: portrait) {
   #root > div {
     width: 100dvh !important;

@@ -7,6 +7,7 @@ import { PadSettingsModal } from './components/PadSettingsModal';
 import { AboutModal } from './components/AboutModal';
 import { Waveform } from './components/Waveform';
 import { AudioEngine } from './audio/AudioEngine';
+import { createAudioRecorder, recordingAudioConstraints } from './audio/recording';
 import { ChannelState, PadState, MasterState, Cue } from './types';
 
 import { Pad } from './components/Pad';
@@ -340,7 +341,8 @@ export default function App() {
       const project = {
         channels,
         master,
-        pads: serializedPads
+        pads: serializedPads,
+        cues
       };
       const blob = new Blob([JSON.stringify(project)], { type: 'application/json' });
       const url = URL.createObjectURL(blob);
@@ -363,7 +365,21 @@ export default function App() {
     const reader = new FileReader();
     reader.onload = async (event) => {
       try {
-        const project = JSON.parse(event.target?.result as string);
+        const project = JSON.parse(event.target?.result as string) as any;
+        if (
+          !project ||
+          !Array.isArray(project.channels) ||
+          !Array.isArray(project.pads) ||
+          !project.master ||
+          typeof project.master !== 'object'
+        ) {
+          throw new Error('Invalid CuePlay project file.');
+        }
+
+        padsRef.current.forEach((pad) => {
+          if (pad.audioUrl?.startsWith('blob:')) URL.revokeObjectURL(pad.audioUrl);
+        });
+
         setChannels(prev => prev.map(c => {
           const loadedChannel = project.channels.find((lc: any) => lc.id === c.id);
           if (loadedChannel) {
@@ -401,6 +417,11 @@ export default function App() {
           }
           setMaster(loadedMaster);
         }
+
+        // Restore the cue list as part of the project state.
+        // Older project files do not contain cues, so treat them as empty.
+        setCues(Array.isArray(project.cues) ? project.cues : []);
+        setCurrentCueIdx(0);
 
         // Apply metadata first immediately to update UI, clear old buffers
         setPads(prev => prev.map(p => {
@@ -477,6 +498,9 @@ export default function App() {
       mute: false,
       solo: false
     })));
+    padsRef.current.forEach((pad) => {
+      if (pad.audioUrl?.startsWith('blob:')) URL.revokeObjectURL(pad.audioUrl);
+    });
     setCues([]);
     setCurrentCueIdx(0);
     setShowClearConfirm(false);
@@ -583,7 +607,7 @@ export default function App() {
       actions: [{ id: Math.random().toString(36).substr(2, 9), padId, type: 'start', delay: 0 }]
     };
 
-    setCues([...cues, newCue]);
+    setCues(prev => [...prev, newCue]);
   };
 
   const [recordingPadId, setRecordingPadId] = useState<number | null>(null);
@@ -591,25 +615,13 @@ export default function App() {
   const audioChunksRef = useRef<Blob[]>([]);
 
   const startRecording = async (padId: number) => {
-    try {
-      const stream = await navigator.mediaDevices.getUserMedia({ 
-        audio: {
-          echoCancellation: false,
-          noiseSuppression: false,
-          autoGainControl: false,
-          sampleRate: 48000,
-          channelCount: 2
-        } 
-      });
-      
-      const mimeType = MediaRecorder.isTypeSupported('audio/webm;codecs=opus') 
-        ? 'audio/webm;codecs=opus' 
-        : 'audio/webm';
+    if (mediaRecorderRef.current?.state === 'recording') return;
 
-      const mediaRecorder = new MediaRecorder(stream, {
-        audioBitsPerSecond: 256000,
-        mimeType
-      });
+    let stream: MediaStream | null = null;
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({ audio: recordingAudioConstraints });
+      const activeStream = stream;
+      const { recorder: mediaRecorder, mimeType, extension } = createAudioRecorder(activeStream);
       mediaRecorderRef.current = mediaRecorder;
       audioChunksRef.current = [];
 
@@ -620,31 +632,38 @@ export default function App() {
       };
 
       mediaRecorder.onstop = () => {
-        const audioBlob = new Blob(audioChunksRef.current, { type: 'audio/webm' });
-        const file = new File([audioBlob], `REC_${new Date().toISOString().slice(11,19)}.webm`, { type: 'audio/webm' });
+        const audioBlob = new Blob(audioChunksRef.current, { type: mimeType });
+        const file = new File([audioBlob], `REC_${new Date().toISOString().slice(11,19)}.${extension}`, { type: mimeType });
         handleFileLoad(padId, file);
-        stream.getTracks().forEach(track => track.stop());
+        activeStream.getTracks().forEach(track => track.stop());
+        mediaRecorderRef.current = null;
         setRecordingPadId(null);
       };
 
       mediaRecorder.start();
       setRecordingPadId(padId);
     } catch (err) {
+      stream?.getTracks().forEach(track => track.stop());
+      mediaRecorderRef.current = null;
       console.error('Mic access denied:', err);
     }
   };
 
   const stopRecording = () => {
-    if (mediaRecorderRef.current && recordingPadId !== null) {
+    if (mediaRecorderRef.current?.state === 'recording' && recordingPadId !== null) {
       mediaRecorderRef.current.stop();
     }
   };
 
-  const totalPages = visibleCols <= 6 ? 2 : Math.ceil(120 / padsPerPage);
+  const totalPages = Math.max(1, Math.ceil(pads.length / padsPerPage));
+
+  useEffect(() => {
+    setCurrentPage(page => Math.min(page, totalPages - 1));
+  }, [totalPages]);
 
   return (
     <div className="fixed inset-0 bg-[#0f0f12] text-white flex flex-col p-1.5 md:p-4 pb-2 md:pb-4 font-sans overflow-hidden select-none">
-      <div className="flex justify-between items-center mb-1.5 md:mb-4 shrink-0 gap-2 md:gap-4 bg-[#16161a] p-1.5 md:px-4 md:py-2 rounded-xl md:rounded-2xl border border-[#3f3f46]/30 overflow-x-auto custom-scrollbar flex-nowrap">
+      <div className="flex justify-between items-center mb-1.5 md:mb-4 shrink-0 gap-2 md:gap-4 bg-[#16161a] p-1.5 md:px-4 md:py-2 rounded-xl md:rounded-2xl border border-[#3f3f46]/30 overflow-visible lg:overflow-x-auto custom-scrollbar flex-wrap lg:flex-nowrap">
         <div className="text-[16px] md:text-2xl font-bold tracking-tighter text-[#f59e8b] px-1 md:pr-4 md:border-r border-[#3f3f46]/50 whitespace-nowrap">CuePlay</div>
         
         <div className="flex items-center gap-1.2 bg-[#0a0a0c] p-1 rounded-xl border border-[#3f3f46]/40 flex-nowrap shrink-0 max-w-[300px] overflow-x-auto custom-scrollbar no-scrollbar">
@@ -652,7 +671,7 @@ export default function App() {
             <button 
               key={i}
               onClick={() => setCurrentPage(i)}
-              className={`px-3 md:px-4 py-1.5 text-[10px] md:text-xs font-bold rounded-lg transition-all flex-shrink-0 ${currentPage === i ? 'bg-[#8ab4f8] text-black shadow-[0_0_15px_rgba(138,180,248,0.3)]' : 'text-[#718096] hover:text-white hover:bg-[#16161a]'}`}
+              className={`min-w-11 min-h-11 lg:min-w-0 lg:min-h-0 px-3 md:px-4 py-1.5 text-[10px] md:text-xs font-bold rounded-lg transition-all flex-shrink-0 ${currentPage === i ? 'bg-[#8ab4f8] text-black shadow-[0_0_15px_rgba(138,180,248,0.3)]' : 'text-[#718096] hover:text-white hover:bg-[#16161a]'}`}
             >
               P{i + 1}
             </button>
@@ -683,7 +702,7 @@ export default function App() {
               engine.stopAll();
               setPads(prev => prev.map(p => ({ ...p, isPlaying: false, progress: 0 })));
             }}
-            className="flex items-center gap-2 bg-[#202026] hover:bg-neutral-800 text-[#718096] hover:text-white border border-[#3f3f46] px-3 md:px-4 py-1.5 rounded-xl transition-all group shrink-0"
+            className="flex items-center gap-2 bg-[#202026] hover:bg-neutral-800 text-[#718096] hover:text-white border border-[#3f3f46] px-3 md:px-4 py-1.5 min-h-11 lg:min-h-0 rounded-xl transition-all group shrink-0"
             title="すべて停止"
           >
             <StopCircle size={18} className="group-hover:scale-110 transition-transform" />
@@ -692,7 +711,7 @@ export default function App() {
           
           <button 
             onClick={() => setShowClearConfirm(true)}
-            className="flex items-center justify-center bg-[#202026] hover:bg-red-500/10 text-[#718096] hover:text-red-500 border border-[#3f3f46] hover:border-red-500/30 px-3 md:px-4 py-1.5 rounded-xl transition-all group shrink-0"
+            className="flex items-center justify-center bg-[#202026] hover:bg-red-500/10 text-[#718096] hover:text-red-500 border border-[#3f3f46] hover:border-red-500/30 px-3 md:px-4 py-1.5 min-h-11 lg:min-h-0 rounded-xl transition-all group shrink-0"
             title="クリア"
           >
             <Trash2 size={18} className="group-hover:rotate-12 transition-transform" />
@@ -700,16 +719,16 @@ export default function App() {
           </button>
         </div>
 
-        <div className="flex gap-2 items-center pl-4 border-l border-[#3f3f46]/50">
-          <button onClick={() => setShowTour(true)} className="flex items-center justify-center bg-[#0a0a0c] hover:bg-[#16161a] border border-[#3f3f46]/40 w-9 h-9 rounded-xl transition-all text-[#718096] hover:text-white" title="ヘルプ">
+        <div className="flex w-full justify-end gap-2 items-center pt-1 border-t border-l-0 border-[#3f3f46]/50 lg:w-auto lg:justify-start lg:pt-0 lg:pl-4 lg:border-t-0 lg:border-l">
+          <button onClick={() => setShowTour(true)} className="flex items-center justify-center bg-[#0a0a0c] hover:bg-[#16161a] border border-[#3f3f46]/40 w-11 h-11 lg:w-9 lg:h-9 rounded-xl transition-all text-[#718096] hover:text-white" title="ヘルプ">
             <HelpCircle size={18} />
           </button>
-          <label className="tour-load-btn flex items-center gap-2 bg-[#0a0a0c] hover:bg-[#16161a] border border-[#3f3f46]/40 px-4 py-2 rounded-xl text-[11px] font-bold transition-all text-[#718096] hover:text-white cursor-pointer group" title="プロジェクト読込">
+          <label className="tour-load-btn flex items-center gap-2 bg-[#0a0a0c] hover:bg-[#16161a] border border-[#3f3f46]/40 px-4 py-2 min-h-11 lg:min-h-0 rounded-xl text-[11px] font-bold transition-all text-[#718096] hover:text-white cursor-pointer group" title="プロジェクト読込">
             <FolderOpen size={16} className={`group-hover:scale-110 transition-transform ${isLoading ? 'animate-pulse text-[#8ab4f8]' : ''}`} />
             <span className="hidden lg:inline uppercase italic font-black">{isLoading ? 'LOADING...' : 'LOAD'}</span>
             <input type="file" accept=".json" className="hidden" onChange={handleLoadProject} disabled={isLoading || isSaving} />
           </label>
-          <button onClick={handleSaveProject} disabled={isLoading || isSaving} className="flex items-center gap-2 bg-[#0a0a0c] hover:bg-[#16161a] border border-[#3f3f46]/40 px-4 py-2 rounded-xl text-[11px] font-bold transition-all text-[#718096] hover:text-white group flex-shrink-0" title="プロジェクト保存">
+          <button onClick={handleSaveProject} disabled={isLoading || isSaving} className="flex items-center gap-2 bg-[#0a0a0c] hover:bg-[#16161a] border border-[#3f3f46]/40 px-4 py-2 min-h-11 lg:min-h-0 rounded-xl text-[11px] font-bold transition-all text-[#718096] hover:text-white group flex-shrink-0" title="プロジェクト保存">
             <Download size={16} className={`group-hover:scale-110 transition-transform ${isSaving ? 'animate-bounce text-[#8ab4f8]' : ''}`} />
             <span className="hidden lg:inline uppercase italic font-black whitespace-nowrap">{isSaving ? 'SAVING...' : 'SAVE'}</span>
           </button>
@@ -719,25 +738,25 @@ export default function App() {
       <div className="lg:hidden flex bg-[#0a0a0c] p-1 rounded-xl border border-[#3f3f46]/40 w-full mb-1 shrink-0">
         <button 
           onClick={() => setMobileTab('pads')}
-          className={`flex-1 py-1 md:py-1.5 text-[10px] font-bold rounded-lg transition-all ${mobileTab === 'pads' ? 'bg-[#8ab4f8] text-black' : 'text-[#718096]'}`}
+          className={`flex-1 min-h-11 py-1 md:py-1.5 text-[10px] font-bold rounded-lg transition-all ${mobileTab === 'pads' ? 'bg-[#8ab4f8] text-black' : 'text-[#718096]'}`}
         >
           PADS
         </button>
         <button 
           onClick={() => setMobileTab('mixer')}
-          className={`flex-1 py-1 md:py-1.5 text-[10px] font-bold rounded-lg transition-all ${mobileTab === 'mixer' ? 'bg-[#8ab4f8] text-black' : 'text-[#718096]'}`}
+          className={`flex-1 min-h-11 py-1 md:py-1.5 text-[10px] font-bold rounded-lg transition-all ${mobileTab === 'mixer' ? 'bg-[#8ab4f8] text-black' : 'text-[#718096]'}`}
         >
           MIXER
         </button>
         <button 
           onClick={() => setMobileTab('master')}
-          className={`flex-1 py-1 md:py-1.5 text-[10px] font-bold rounded-lg transition-all ${mobileTab === 'master' ? 'bg-[#f59e8b] text-black' : 'text-[#718096]'}`}
+          className={`flex-1 min-h-11 py-1 md:py-1.5 text-[10px] font-bold rounded-lg transition-all ${mobileTab === 'master' ? 'bg-[#f59e8b] text-black' : 'text-[#718096]'}`}
         >
           MASTER
         </button>
         <button 
           onClick={() => setMobileTab('cues')}
-          className={`flex-1 py-1 md:py-1.5 text-[10px] font-bold rounded-lg transition-all ${mobileTab === 'cues' ? 'bg-[#a78bfa] text-black' : 'text-[#718096]'}`}
+          className={`flex-1 min-h-11 py-1 md:py-1.5 text-[10px] font-bold rounded-lg transition-all ${mobileTab === 'cues' ? 'bg-[#a78bfa] text-black' : 'text-[#718096]'}`}
         >
           CUES
         </button>
@@ -766,6 +785,8 @@ export default function App() {
                   onPointerUp={handlePadPointerUpOrLeave}
                   onSettingsClick={setSettingsPadId}
                   onFileLoad={handleFileLoad}
+                  onDragOver={handleDragOver}
+                  onDrop={handleDrop}
                   onStartRecording={startRecording}
                   onStopRecording={stopRecording}
                   onAddToCue={addPadToCue}
@@ -892,7 +913,9 @@ export default function App() {
                            setCues(prev => prev.filter(c => c.id !== cue.id));
                            if (currentCueIdx >= idx && currentCueIdx > 0) setCurrentCueIdx(prev => prev - 1);
                          }}
-                         className="opacity-0 group-hover:opacity-100 p-2 rounded-lg hover:bg-red-500/20 text-red-500 transition-all"
+                         type="button"
+                         aria-label="キューを削除"
+                         className="min-w-11 min-h-11 flex items-center justify-center opacity-0 group-hover:opacity-100 p-2 rounded-lg hover:bg-red-500/20 text-red-500 transition-all"
                        >
                          <Trash2 size={12} />
                        </button>
