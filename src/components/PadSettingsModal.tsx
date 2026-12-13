@@ -218,7 +218,7 @@ export const PadSettingsModal: React.FC<Props> = ({ pad, onClose, onUpdate, onCl
 
   return (
     <div className="fixed inset-0 bg-black/80 flex items-center justify-center z-50 p-2 md:p-4">
-      <div className="bg-[#16161a] border border-[#3f3f46] rounded-xl w-full max-w-2xl flex flex-col shadow-2xl h-full md:h-auto max-h-[95dvh]">
+      <div className="bg-[#16161a] border border-[#3f3f46] rounded-xl w-full max-w-2xl flex flex-col shadow-2xl h-full md:h-auto max-h-full">
         <div className="flex justify-between items-center p-3 md:p-4 border-b border-[#3f3f46] shrink-0">
           <h2 className="text-sm md:text-lg font-bold text-white">パッド {pad.id + 1} の設定</h2>
           <button

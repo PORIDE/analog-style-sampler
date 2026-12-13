@@ -26,6 +26,31 @@ export default function App() {
   const longPressTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const padsRef = useRef<PadState[]>([]);
   const channelsRef = useRef<ChannelState[]>([]);
+  const workspaceRef = useRef<HTMLDivElement>(null);
+  const mixerRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    const workspace = workspaceRef.current;
+    const mixer = mixerRef.current;
+    if (!workspace || !mixer) return;
+
+    const portrait = window.matchMedia('(orientation: portrait)');
+    const handleWheel = (event: WheelEvent) => {
+      if (!portrait.matches || event.defaultPrevented || event.ctrlKey) return;
+
+      // The workspace's vertical scroll axis is horizontal after rotation.
+      // Keep normal mouse-wheel direction and translate horizontal trackpad input.
+      const delta = Math.abs(event.deltaX) > Math.abs(event.deltaY) ? -event.deltaX : event.deltaY;
+      const unit = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? workspace.clientHeight : 1;
+      if (delta === 0 || workspace.scrollHeight <= workspace.clientHeight) return;
+
+      event.preventDefault();
+      workspace.scrollTop += delta * unit;
+    };
+
+    mixer.addEventListener('wheel', handleWheel, { passive: false });
+    return () => mixer.removeEventListener('wheel', handleWheel);
+  }, []);
 
   // Layout logic for dynamic columns
   const [visibleCols, setVisibleCols] = useState(6);
@@ -483,6 +508,11 @@ export default function App() {
     return (db > 0 ? '+' : '') + db.toFixed(1);
   };
 
+  const handleStopAll = React.useCallback(() => {
+    engine.stopAll();
+    setPads(prev => prev.map(p => ({ ...p, isPlaying: false, progress: 0 })));
+  }, []);
+
   const handleClearAll = () => {
     engine.stopAll();
     setPads(prev => prev.map(p => ({
@@ -555,8 +585,7 @@ export default function App() {
 
       // Stop All shortcut
       if (key === 'escape') {
-        engine.stopAll();
-        setPads(prev => prev.map(p => ({ ...p, isPlaying: false, progress: 0 })));
+        handleStopAll();
         return;
       }
 
@@ -594,7 +623,7 @@ export default function App() {
       window.removeEventListener('keydown', handleKeyDown);
       window.removeEventListener('keyup', handleKeyUp);
     };
-  }, [triggerPadStart, triggerPadStop, handleGo, currentPage, padsPerPage]);
+  }, [triggerPadStart, triggerPadStop, handleGo, handleStopAll, currentPage, padsPerPage]);
 
   const addPadToCue = (padId: number) => {
     const pad = pads.find(p => p.id === padId);
@@ -698,10 +727,7 @@ export default function App() {
 
         <div className="flex items-center gap-2 pr-2">
           <button 
-            onClick={() => {
-              engine.stopAll();
-              setPads(prev => prev.map(p => ({ ...p, isPlaying: false, progress: 0 })));
-            }}
+            onClick={handleStopAll}
             className="flex items-center gap-2 bg-[#202026] hover:bg-neutral-800 text-[#718096] hover:text-white border border-[#3f3f46] px-3 md:px-4 py-1.5 min-h-11 lg:min-h-0 rounded-xl transition-all group shrink-0"
             title="すべて停止"
           >
@@ -762,19 +788,16 @@ export default function App() {
         </button>
       </div>
 
-      <div className="flex-1 min-h-0 flex flex-col lg:flex-row gap-2 overflow-y-auto lg:overflow-hidden custom-scrollbar">
+      <div ref={workspaceRef} className="flex-1 min-h-0 flex flex-col lg:flex-row gap-2 overflow-y-auto custom-scrollbar">
         
         {/* Left Column (Pads + Channels) */}
-        <div className={`flex-1 flex flex-col gap-2 min-w-0 min-h-0 ${mobileTab === 'pads' || mobileTab === 'mixer' ? 'flex' : 'hidden lg:flex'}`}>
+        <div className={`flex-1 flex flex-col gap-2 min-w-0 min-h-min ${mobileTab === 'pads' || mobileTab === 'mixer' ? 'flex' : 'hidden lg:flex'}`}>
           
           {/* Pads Section */}
-          <div className={`tour-pads flex-1 flex flex-col gap-2 min-w-0 min-h-0 ${mobileTab !== 'pads' ? 'hidden lg:flex' : 'flex'}`}>
+          <div className={`tour-pads flex-1 flex flex-col gap-2 min-w-0 min-h-min ${mobileTab !== 'pads' ? 'hidden lg:flex' : 'flex'}`}>
             <div 
-              className="flex-1 grid gap-1 md:gap-2 min-h-0 overflow-y-auto lg:overflow-hidden custom-scrollbar pr-1"
-              style={{ 
-                gridTemplateColumns: `repeat(${visibleCols}, minmax(0, 1fr))`,
-                gridTemplateRows: 'repeat(3, minmax(0, 1fr))'
-              }}
+              className="flex-1 grid grid-rows-[repeat(3,minmax(7rem,1fr))] md:grid-rows-[repeat(3,minmax(6rem,1fr))] gap-1 md:gap-2 pr-1"
+              style={{ gridTemplateColumns: `repeat(${visibleCols}, minmax(0, 1fr))` }}
             >
               {pads.slice(currentPage * padsPerPage, (currentPage + 1) * padsPerPage).map((pad) => (
                 <Pad 
@@ -797,7 +820,8 @@ export default function App() {
 
           {/* Channels Section */}
           <div 
-            className={`tour-channels grid gap-1.5 md:gap-2 flex-1 min-h-0 lg:min-h-0 lg:h-[280px] shrink-0 ${mobileTab !== 'mixer' ? 'hidden lg:grid' : 'grid overflow-hidden lg:overflow-visible'}`}
+            ref={mixerRef}
+            className={`tour-channels grid gap-1.5 md:gap-2 flex-1 min-h-[16rem] md:min-h-[20rem] lg:min-h-[22rem] shrink-0 ${mobileTab !== 'mixer' ? 'hidden lg:grid' : 'grid'}`}
             style={{ gridTemplateColumns: `repeat(${visibleCols}, minmax(0, 1fr))` }}
           >
             {channels.slice(0, visibleCols).map((channel) => (
@@ -862,7 +886,7 @@ export default function App() {
         </div>
 
         {/* Right Column (Cue List & Master Section) */}
-        <div className={`w-full lg:w-[280px] xl:w-[320px] flex flex-col gap-2 shrink-0 ${mobileTab === 'cues' || mobileTab === 'master' ? 'flex' : 'hidden lg:flex'}`}>
+        <div className={`w-full lg:w-[280px] xl:w-[320px] flex flex-col gap-2 shrink-0 lg:min-h-[30rem] ${mobileTab === 'cues' || mobileTab === 'master' ? 'flex' : 'hidden lg:flex'}`}>
             
             {/* Extended Cue List */}
             <div className={`flex-1 bg-[#16161a] rounded-xl p-3 flex flex-col min-h-0 border border-white/5 shadow-2xl overflow-hidden ${mobileTab === 'master' ? 'hidden lg:flex' : 'flex'}`}>
@@ -936,7 +960,7 @@ export default function App() {
                  >
                    GO !
                  </button>
-                 <button onClick={() => engine.stopAll()} className="aspect-square flex items-center justify-center p-2 rounded-xl bg-red-500/10 text-red-500 hover:bg-red-500 hover:text-white transition-all border border-red-500/20" title="Stop All">
+                 <button onClick={handleStopAll} className="aspect-square flex items-center justify-center p-2 rounded-xl bg-red-500/10 text-red-500 hover:bg-red-500 hover:text-white transition-all border border-red-500/20" title="Stop All">
                    <StopCircle size={18} />
                  </button>
                </div>
@@ -978,7 +1002,7 @@ export default function App() {
                       })}
                     </div>
                     
-                    <div className="flex-1 flex flex-nowrap justify-between items-center gap-1 md:gap-2 px-1 py-2 border-t border-white/5 overflow-hidden">
+                    <div className="master-eq flex-1 grid grid-cols-4 items-center gap-1 md:gap-2 px-1 py-2 border-t border-white/5">
                        <Knob label="HI" value={master.high} size={28} labelSize={9} onChange={v => setMaster(p=>({...p, high:v}))} />
                        <Knob label="MID" value={master.mid} size={28} labelSize={9} onChange={v => setMaster(p=>({...p, mid:v}))} />
                        <Knob label="LOW" value={master.low} size={28} labelSize={9} onChange={v => setMaster(p=>({...p, low:v}))} />

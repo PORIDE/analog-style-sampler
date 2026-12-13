@@ -20,6 +20,10 @@
 }
 
 @layer utilities {
+  .master-eq .cursor-ns-resize {
+    padding-inline: 0;
+  }
+
   .custom-scrollbar::-webkit-scrollbar {
     width: 4px;
   }

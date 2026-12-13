@@ -9,7 +9,7 @@ interface Props {
 export const AboutModal: React.FC<Props> = ({ onClose, onStartTour }) => {
   return (
     <div className="fixed inset-0 bg-black/80 flex items-center justify-center z-50 p-4">
-      <div className="bg-[#16161a] border border-[#3f3f46] rounded-xl w-full max-w-2xl flex flex-col shadow-2xl max-h-[90vh]">
+      <div className="bg-[#16161a] border border-[#3f3f46] rounded-xl w-full max-w-2xl flex flex-col shadow-2xl max-h-full">
         <div className="flex justify-between items-center p-4 border-b border-[#3f3f46] shrink-0">
           <h2 className="text-xl font-bold text-white"><span className="text-[#f59e8b] tracking-tighter">CuePlay</span>とは</h2>
           <button
