@@ -18,6 +18,7 @@ import { CueRows } from './components/CueRows';
 import { readPageShortcuts, savePageShortcuts } from './pageShortcuts';
 import { initialPads, inferLegacyColumns, keyRows, parseProject } from './projectSettings';
 import { encodeProjectAudio, readProjectAudio } from './projectAudio';
+import { readBackup, writeBackup, type ProjectBackup } from './projectBackup';
 
 const engine = new AudioEngine();
 
@@ -26,6 +27,29 @@ const initialChannels = (): ChannelState[] => Array.from({ length: 12 }, (_, id)
   id, volume: 50, pan: 50, depth: 50, pitch: 50, high: 50, mid: 50, low: 50, isLoop: false, mute: false, solo: false,
 }));
 const padLabel = (index: number, name?: string) => `パッド ${index + 1}${name ? ` — ${name}` : ''}`;
+
+type ProjectSnapshot = Omit<ProjectState, 'pads'> & { pads: PadState[] };
+
+async function buildProjectFile(snapshot: ProjectSnapshot, failed: string[], isCurrent = () => true) {
+  const serializedPads: ProjectState['pads'] = [];
+  for (const [index, pad] of snapshot.pads.entries()) {
+    if (!isCurrent()) return null;
+    const { buffer, isPlaying, progress, ...rest } = pad;
+    let audioData: string | null = null;
+    if (buffer || rest.audioUrl) {
+      try {
+        if (!rest.audioUrl || !buffer) throw new Error('Audio not available');
+        audioData = await encodeProjectAudio(rest.audioUrl);
+      } catch (error) {
+        failed.push(padLabel(index, pad.name));
+        console.error('Could not save audio', error);
+      }
+    }
+    serializedPads.push({ ...rest, audioUrl: null, audioData });
+  }
+  if (failed.length || !isCurrent()) return null;
+  return new Blob([JSON.stringify({ ...snapshot, pads: serializedPads })], { type: 'application/json' });
+}
 
 function assignPadSlots(pads: PadState[], columns: number) {
   return pads.map((pad, index) => {
@@ -110,6 +134,23 @@ export default function App() {
 
   const projectBusy = useRef(false);
   const [projectNotice, setProjectNotice] = useState<{ title: string; failed?: string[] } | null>(null);
+  const [backupReady, setBackupReady] = useState(false);
+  const [recovery, setRecovery] = useState<ProjectBackup>();
+  const [backupRevision, markBackup] = React.useReducer((revision: number) => revision + 1, 0);
+  const savedRevision = useRef(0);
+  const projectSnapshot = useRef<ProjectSnapshot>({ channels, master, pads, cues, layout: { columns: visibleCols }, pageShortcuts });
+
+  useEffect(() => {
+    let mounted = true;
+    readBackup().then(backup => {
+      if (!mounted) return;
+      setRecovery(backup);
+      setBackupReady(true);
+    }).catch(() => {
+      if (mounted) setProjectNotice({ title: 'このブラウザでは自動バックアップを利用できません。SAVEで保存してください。' });
+    });
+    return () => { mounted = false; };
+  }, []);
 
   useEffect(() => {
     padsRef.current = pads;
@@ -217,6 +258,7 @@ export default function App() {
         }
         return p;
       }));
+      markBackup();
     } catch (e) {
       console.error("Failed to load audio", e);
       setProjectNotice({ title: '音源を読み込めませんでした。', failed: [file.name] });
@@ -343,6 +385,35 @@ export default function App() {
   const [isSaving, setIsSaving] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
   const minPadAreaWidth = visibleCols * 94;
+  const isPlaying = pads.some(pad => pad.isPlaying);
+
+  useEffect(() => {
+    const previous = projectSnapshot.current;
+    projectSnapshot.current = { channels, master, pads, cues, layout: { columns: visibleCols }, pageShortcuts };
+    if (previous.channels !== channels || previous.master !== master || previous.cues !== cues
+      || previous.layout?.columns !== visibleCols || previous.pageShortcuts !== pageShortcuts) markBackup();
+  }, [channels, master, pads, cues, visibleCols, pageShortcuts]);
+
+  useEffect(() => {
+    if (!backupReady || recovery || isLoading || isSaving || isPlaying || backupRevision === savedRevision.current) return;
+    let cancelled = false;
+    const timer = window.setTimeout(async () => {
+      try {
+        const failed: string[] = [];
+        const file = await buildProjectFile(projectSnapshot.current, failed, () => !cancelled);
+        if (cancelled) return;
+        if (!file) throw new Error('Audio backup failed');
+        await writeBackup({ file, savedAt: Date.now() });
+        if (!cancelled) savedRevision.current = backupRevision;
+      } catch (error) {
+        if (!cancelled) {
+          console.error('Project backup failed', error);
+          setProjectNotice({ title: '自動バックアップを更新できませんでした。SAVEで保存してください。' });
+        }
+      }
+    }, 3000);
+    return () => { cancelled = true; window.clearTimeout(timer); };
+  }, [backupReady, recovery, isLoading, isSaving, isPlaying, backupRevision]);
 
   const handleSaveProject = async () => {
     if (projectBusy.current) return;
@@ -351,30 +422,11 @@ export default function App() {
     setProjectNotice(null);
     const failed: string[] = [];
     try {
-      const serializedPads: ProjectState['pads'] = [];
-      for (const [index, pad] of pads.entries()) {
-        const { buffer, isPlaying, progress, ...rest } = pad;
-        let audioData: string | null = null;
-        if (buffer || rest.audioUrl) {
-          try {
-            if (!rest.audioUrl || !buffer) throw new Error('Audio not available');
-            audioData = await encodeProjectAudio(rest.audioUrl);
-          } catch (error) {
-            failed.push(padLabel(index, pad.name));
-            console.error('Could not save audio', error);
-          }
-        }
-        serializedPads.push({ ...rest, audioUrl: null, audioData });
-      }
-      if (failed.length) {
+      const blob = await buildProjectFile(projectSnapshot.current, failed);
+      if (!blob) {
         setProjectNotice({ title: '保存できなかった音源があります。ファイルは作成していません。', failed });
         return;
       }
-      const project: ProjectState = {
-        channels, master, pads: serializedPads, cues,
-        layout: { columns: visibleCols }, pageShortcuts,
-      };
-      const blob = new Blob([JSON.stringify(project)], { type: 'application/json' });
       const url = URL.createObjectURL(blob);
       const link = document.createElement('a');
       link.href = url;
@@ -392,10 +444,8 @@ export default function App() {
     }
   };
 
-  const handleLoadProject = async (event: React.ChangeEvent<HTMLInputElement>) => {
-    const file = event.target.files?.[0];
-    event.target.value = '';
-    if (!file || projectBusy.current || recordingPadId !== null) return;
+  const loadProject = async (file: Blob) => {
+    if (projectBusy.current || recordingPadId !== null) return false;
     projectBusy.current = true;
     setIsLoading(true);
     setProjectNotice(null);
@@ -431,7 +481,7 @@ export default function App() {
       }
       if (failed.length) {
         setProjectNotice({ title: '読み込めない音源があります。現在のプロジェクトは保持されました。', failed });
-        return;
+        return false;
       }
 
       demoLoadGeneration.current++;
@@ -455,14 +505,22 @@ export default function App() {
       setShowPageShortcuts(false);
       cancelPadMove();
       applied = true;
+      return true;
     } catch (error) {
       console.error('Project load failed', error);
       setProjectNotice({ title: 'プロジェクトを読み込めませんでした。現在のプロジェクトは保持されました。' });
+      return false;
     } finally {
       if (!applied) stagedUrls.forEach(url => URL.revokeObjectURL(url));
       projectBusy.current = false;
       setIsLoading(false);
     }
+  };
+
+  const handleLoadProject = async (event: React.ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    event.target.value = '';
+    if (file && await loadProject(file)) setRecovery(undefined);
   };
 
 
@@ -496,6 +554,7 @@ export default function App() {
     });
     setMoveSource(null);
     setMoveStatus(`${source.name || '音源'}を移動しました。`);
+    markBackup();
   };
 
   const cancelPadMove = () => {
@@ -549,6 +608,7 @@ export default function App() {
     selectCue(0);
     setProjectNotice(null);
     setShowClearConfirm(false);
+    markBackup();
   };
 
   // Keep refs for shortcut handlers to avoid stale state
@@ -856,6 +916,23 @@ export default function App() {
         </div>
       )}
 
+      {recovery && (
+        <div className="mb-1 flex shrink-0 flex-wrap items-center justify-between gap-1 rounded-lg border border-[#8ab4f8]/40 bg-[#16161a] px-2 py-1 text-xs">
+          <span>自動バックアップ {new Date(recovery.savedAt).toLocaleString('ja-JP')}</span>
+          <div className="flex gap-1">
+            <button type="button" disabled={isLoading || isSaving || recordingPadId !== null} className="min-h-9 rounded-lg px-2 text-[#a1a1aa] disabled:opacity-40"
+              onKeyDown={event => { if (event.key === ' ') event.stopPropagation(); }}
+              onClick={() => setRecovery(undefined)}>今回は使わない</button>
+            <button type="button" disabled={isLoading || isSaving || recordingPadId !== null} className="min-h-9 rounded-lg bg-[#8ab4f8] px-2 font-bold text-black disabled:opacity-40"
+              onKeyDown={event => { if (event.key === ' ') event.stopPropagation(); }}
+              onClick={async () => {
+                if (backupRevision && !window.confirm('現在のプロジェクトをバックアップで置き換えますか？')) return;
+                if (await loadProject(recovery.file)) setRecovery(undefined);
+              }}>復旧する</button>
+          </div>
+        </div>
+      )}
+
       {projectNotice && (
         <div role="alert" className="mb-1 shrink-0 rounded-lg border border-[#f59e8b]/40 bg-[#16161a] px-3 py-2 text-xs text-[#f59e8b]">
           <div className="flex items-center justify-between gap-2">
@@ -1091,10 +1168,14 @@ export default function App() {
           onRecord={(file: File) => handleFileLoad(settingsPadId, file)}
           onUpdate={(updates) => {
             setPads(prev => prev.map(p => p.id === settingsPadId ? { ...p, ...updates } : p));
+            markBackup();
           }}
           onClear={() => {
             engine.stopPad(settingsPadId);
+            const url = padsRef.current.find(pad => pad.id === settingsPadId)?.audioUrl;
+            if (url?.startsWith('blob:')) URL.revokeObjectURL(url);
             setPads(prev => prev.map(p => p.id === settingsPadId ? { ...p, buffer: null, name: '', memo: '', trimStart: 0, trimEnd: 0, isPlaying: false, progress: 0, audioUrl: null } : p));
+            markBackup();
             setSettingsPadId(null);
           }}
         />

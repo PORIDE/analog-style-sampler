@@ -1,4 +1,4 @@
-import React, { useState, useRef, useEffect } from 'react';
+import React, { useState, useRef, useEffect, useLayoutEffect } from 'react';
 import { X, Repeat, Mic, Square } from 'lucide-react';
 import { PadState } from '../types';
 import { Knob } from './Knob';
@@ -34,52 +34,85 @@ export const PadSettingsModal: React.FC<Props> = ({ pad, onClose, onUpdate, onCl
   const canvasRef = useRef<HTMLCanvasElement>(null);
 
   const [isRecording, setIsRecording] = useState(false);
-  const mediaRecorderRef = useRef<MediaRecorder | null>(null);
-  const audioChunksRef = useRef<Blob[]>([]);
+  const [requestingMic, setRequestingMic] = useState(false);
+  const recording = useRef<{ stream?: MediaStream; recorder?: MediaRecorder } | null>(null);
+
+  useLayoutEffect(() => () => {
+    const session = recording.current;
+    recording.current = null;
+    try {
+      if (session?.recorder) {
+        session.recorder.ondataavailable = null;
+        session.recorder.onstop = null;
+        session.recorder.onerror = null;
+        if (session.recorder.state !== 'inactive') session.recorder.stop();
+      }
+    } finally {
+      session?.stream?.getTracks().forEach(track => track.stop());
+    }
+  }, []);
+
+  const closeSettings = () => {
+    if (recording.current && !window.confirm('録音を中止して閉じますか？録音中の音声は保存されません。')) return;
+    onClose();
+  };
 
   const startRecording = async () => {
-    if (mediaRecorderRef.current?.state === 'recording') return;
-
-    let stream: MediaStream | null = null;
+    if (recording.current) return;
+    const session: NonNullable<typeof recording.current> = {};
+    recording.current = session;
+    setRequestingMic(true);
     try {
-      stream = await navigator.mediaDevices.getUserMedia({ audio: recordingAudioConstraints });
-      const activeStream = stream;
-      const { recorder: mediaRecorder, mimeType, extension } = createAudioRecorder(activeStream);
-      mediaRecorderRef.current = mediaRecorder;
-      audioChunksRef.current = [];
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: recordingAudioConstraints });
+      session.stream = stream;
+      if (recording.current !== session) {
+        stream.getTracks().forEach(track => track.stop());
+        return;
+      }
+      const { recorder: mediaRecorder, mimeType, extension } = createAudioRecorder(stream);
+      session.recorder = mediaRecorder;
+      const chunks: Blob[] = [];
+      const finish = () => {
+        stream.getTracks().forEach(track => track.stop());
+        if (recording.current !== session) return false;
+        recording.current = null;
+        setIsRecording(false);
+        setRequestingMic(false);
+        return true;
+      };
 
       mediaRecorder.ondataavailable = (event) => {
         if (event.data.size > 0) {
-          audioChunksRef.current.push(event.data);
+          chunks.push(event.data);
         }
       };
 
       mediaRecorder.onstop = () => {
-        const audioBlob = new Blob(audioChunksRef.current, { type: mimeType });
+        if (!finish() || chunks.length === 0) return;
+        const audioBlob = new Blob(chunks, { type: mimeType });
         const file = new File([audioBlob], `録音_${new Date().toISOString().slice(11,19)}.${extension}`, { type: mimeType });
         onRecord(file);
         setName(file.name);
-        activeStream.getTracks().forEach(track => track.stop());
-        mediaRecorderRef.current = null;
-        setIsRecording(false);
       };
+      mediaRecorder.onerror = () => { if (finish()) alert('録音できませんでした。'); };
 
       mediaRecorder.start();
       setIsRecording(true);
+      setRequestingMic(false);
     } catch (err) {
-      stream?.getTracks().forEach(track => track.stop());
-      mediaRecorderRef.current = null;
+      session.stream?.getTracks().forEach(track => track.stop());
+      if (recording.current !== session) return;
+      recording.current = null;
       setIsRecording(false);
+      setRequestingMic(false);
       console.error('Mic access denied or error:', err);
       alert('マイクへのアクセスが拒否されたか、エラーが発生しました。');
     }
   };
 
   const stopRecording = () => {
-    if (mediaRecorderRef.current?.state === 'recording' && isRecording) {
-      mediaRecorderRef.current.stop();
-      setIsRecording(false);
-    }
+    const recorder = recording.current?.recorder;
+    if (recorder?.state === 'recording') recorder.stop();
   };
 
   useEffect(() => {
@@ -223,7 +256,7 @@ export const PadSettingsModal: React.FC<Props> = ({ pad, onClose, onUpdate, onCl
           <h2 className="text-sm md:text-lg font-bold text-white">パッド {pad.id + 1} の設定</h2>
           <button
             type="button"
-            onClick={onClose}
+            onClick={closeSettings}
             aria-label="閉じる"
             className="min-w-11 min-h-11 flex items-center justify-center text-[#a1a1aa] hover:text-white p-1"
           >
@@ -245,6 +278,7 @@ export const PadSettingsModal: React.FC<Props> = ({ pad, onClose, onUpdate, onCl
                 />
                 <button
                   onClick={isRecording ? stopRecording : startRecording}
+                  disabled={requestingMic}
                   className={`flex items-center justify-center min-w-[70px] md:min-w-[90px] px-3 md:px-5 py-2 md:py-2.5 rounded-xl text-[10px] md:text-xs font-black transition-all border shrink-0 uppercase tracking-widest ${isRecording ? 'bg-red-500 text-white border-red-400 animate-pulse shadow-[0_0_25px_rgba(239,68,68,0.5)] scale-105' : 'bg-[#16161a] border-[#3f3f46] hover:bg-[#202026] text-white hover:border-[#8ab4f8] hover:shadow-[0_0_15px_rgba(138,180,248,0.2)]'}`}
                   title={isRecording ? '録音を停止' : 'マイクから録音'}
                 >
@@ -546,14 +580,14 @@ export const PadSettingsModal: React.FC<Props> = ({ pad, onClose, onUpdate, onCl
 
         <div className="p-3 md:p-4 border-t border-[#3f3f46] flex justify-between gap-2 md:gap-3 bg-[#0a0a0c] rounded-b-xl shrink-0">
           <button 
-            onClick={onClear} 
+            onClick={onClear} disabled={isRecording || requestingMic}
             className="px-3 md:px-4 py-2 rounded-lg text-xs md:text-sm font-bold text-red-500 hover:bg-red-500/10 border border-red-500/50 uppercase"
           >
             パッド消去
           </button>
           <div className="flex gap-2 md:gap-3">
-            <button onClick={onClose} className="px-3 md:px-4 py-2 rounded-lg text-xs md:text-sm font-bold text-[#a1a1aa] hover:bg-[#202026] uppercase">戻る</button>
-            <button onClick={handleSave} className="px-3 md:px-4 py-2 rounded-lg text-xs md:text-sm font-bold bg-[#8ab4f8] text-black hover:bg-[#9bbef9] uppercase">保存</button>
+            <button onClick={closeSettings} className="px-3 md:px-4 py-2 rounded-lg text-xs md:text-sm font-bold text-[#a1a1aa] hover:bg-[#202026] uppercase">戻る</button>
+            <button onClick={handleSave} disabled={isRecording || requestingMic} className="px-3 md:px-4 py-2 rounded-lg text-xs md:text-sm font-bold bg-[#8ab4f8] text-black hover:bg-[#9bbef9] disabled:opacity-40 uppercase">保存</button>
           </div>
         </div>
       </div>
