@@ -5,12 +5,17 @@ export const defaultPageShortcuts = { previous: 'ArrowLeft', next: 'ArrowRight' 
 // Leave ordinary typing, pad keys, GO, and emergency stop available.
 export const pageShortcutKeys = ['PageUp', 'PageDown', 'ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Insert', 'Delete', 'Home', 'End'];
 
+export function parsePageShortcuts(value: unknown) {
+  if (!value || typeof value !== 'object' || !('previous' in value) || !('next' in value)) return null;
+  const { previous, next } = value;
+  return typeof previous === 'string' && typeof next === 'string'
+    && previous !== next && pageShortcutKeys.includes(previous) && pageShortcutKeys.includes(next)
+    ? { previous, next } : null;
+}
+
 export function readPageShortcuts() {
   try {
-    const saved = JSON.parse(localStorage.getItem(storageKey) ?? 'null');
-    if (saved && pageShortcutKeys.includes(saved.previous) && pageShortcutKeys.includes(saved.next) && saved.previous !== saved.next) {
-      return { previous: saved.previous as string, next: saved.next as string };
-    }
+    return parsePageShortcuts(JSON.parse(localStorage.getItem(storageKey) ?? 'null')) ?? defaultPageShortcuts;
   } catch {
     // Storage can be unavailable in private or embedded browser sessions.
   }

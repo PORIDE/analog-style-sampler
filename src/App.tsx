@@ -8,21 +8,23 @@ import { AboutModal } from './components/AboutModal';
 import { Waveform } from './components/Waveform';
 import { AudioEngine } from './audio/AudioEngine';
 import { createAudioRecorder, recordingAudioConstraints } from './audio/recording';
-import { ChannelState, PadState, MasterState, Cue } from './types';
+import { ChannelState, PadState, MasterState, Cue, ProjectState } from './types';
 
 import { Pad } from './components/Pad';
 import { MasterMeter } from './components/MasterMeter';
 import { ChannelMeter } from './components/ChannelMeter';
 import { PageShortcutsModal } from './components/PageShortcutsModal';
 import { readPageShortcuts, savePageShortcuts } from './pageShortcuts';
+import { initialPads, inferLegacyColumns, keyRows, parseProject } from './projectSettings';
+import { encodeProjectAudio, readProjectAudio } from './projectAudio';
 
 const engine = new AudioEngine();
 
-const keyRows = [
-  ['1', '2', '3', '4', '5', '6', '7', '8', '9', '0', '-', '='],
-  ['q', 'w', 'e', 'r', 't', 'y', 'u', 'i', 'o', 'p', '[', ']'],
-  ['a', 's', 'd', 'f', 'g', 'h', 'j', 'k', 'l', ';', "'", '\\']
-];
+const windowColumns = () => window.innerWidth >= 1536 ? 10 : window.innerWidth >= 1280 ? 8 : window.innerWidth >= 768 ? 6 : 4;
+const initialChannels = (): ChannelState[] => Array.from({ length: 12 }, (_, id) => ({
+  id, volume: 50, pan: 50, depth: 50, pitch: 50, high: 50, mid: 50, low: 50, isLoop: false, mute: false, solo: false,
+}));
+const padLabel = (index: number, name?: string) => `パッド ${index + 1}${name ? ` — ${name}` : ''}`;
 
 function assignPadSlots(pads: PadState[], columns: number) {
   return pads.map((pad, index) => {
@@ -62,27 +64,11 @@ export default function App() {
     return () => mixer.removeEventListener('wheel', handleWheel);
   }, []);
 
-  // Layout logic for dynamic columns
-  const [visibleCols, setVisibleCols] = useState(6);
-  useEffect(() => {
-    const updateCols = () => {
-      const w = window.innerWidth;
-      if (w >= 1536) setVisibleCols(10);
-      else if (w >= 1280) setVisibleCols(8);
-      else if (w >= 1024) setVisibleCols(6); // Tablet landscape
-      else if (w >= 768) setVisibleCols(6); // Tablet portrait - 6 fits fine as pads
-      else setVisibleCols(4); // Mobile landscape / larger mobile
-    };
-    updateCols();
-    window.addEventListener('resize', updateCols);
-    return () => window.removeEventListener('resize', updateCols);
-  }, []);
-
+  // Page membership and pad keys stay fixed from startup or project restore.
+  const [visibleCols, setLayoutColumns] = useState(windowColumns);
   const padsPerPage = visibleCols * 3;
 
-  const [channels, setChannels] = useState<ChannelState[]>(Array(12).fill(0).map((_, i) => ({
-    id: i, volume: 50, pan: 50, depth: 50, pitch: 50, high: 50, mid: 50, low: 50, isLoop: false, mute: false, solo: false
-  })));
+  const [channels, setChannels] = useState(initialChannels);
 
   const [master, setMaster] = useState<MasterState>({
     volume: 50, pan: 50, high: 50, mid: 50, low: 50,
@@ -110,20 +96,19 @@ export default function App() {
   const pageBarRef = useRef<HTMLDivElement>(null);
   const [mobileTab, setMobileTab] = useState<'pads' | 'mixer' | 'master' | 'cues'>('pads');
 
-  const [pads, setPads] = useState<PadState[]>(Array(120).fill(0).map((_, i) => ({
-    id: i, channelId: i % 12, name: '', memo: '', audioUrl: null, buffer: null,
-    isPlaying: false, progress: 0, volume: 50, pitch: 50, isLoop: false, trimStart: 0, trimEnd: 0, duration: 0,
-    fadeIn: 0, fadeOut: 0, playMode: 'toggle', exclusive: false, polyMode: 'column', keybind: '',
-    mute: false, solo: false
-  })));
+  const [pads, setPads] = useState(() => assignPadSlots(initialPads(), visibleCols));
 
   const [cues, setCues] = useState<Cue[]>([]);
   const [currentCueIdx, setCurrentCueIdx] = useState(0);
+  const currentCueIdxRef = useRef(0);
+  const selectCue = React.useCallback((index: number) => {
+    currentCueIdxRef.current = index;
+    setCurrentCueIdx(index);
+  }, []);
+  const runEnded = cues.length > 0 && currentCueIdx >= cues.length;
 
-  // Update keybinds and channel mapping when columns change
-  useEffect(() => {
-    setPads(prev => assignPadSlots(prev, visibleCols));
-  }, [visibleCols]);
+  const projectBusy = useRef(false);
+  const [projectNotice, setProjectNotice] = useState<{ title: string; failed?: string[] } | null>(null);
 
   useEffect(() => {
     padsRef.current = pads;
@@ -209,8 +194,11 @@ export default function App() {
   }, []);
 
   const handleFileLoad = async (padId: number, file: File) => {
+    if (projectBusy.current) return;
+    const generation = demoLoadGeneration.current;
     try {
       const buffer = await engine.loadAudio(file);
+      if (projectBusy.current || generation !== demoLoadGeneration.current) return;
       const url = URL.createObjectURL(file);
       
       setPads(prev => prev.map(p => {
@@ -230,11 +218,12 @@ export default function App() {
       }));
     } catch (e) {
       console.error("Failed to load audio", e);
+      setProjectNotice({ title: '音源を読み込めませんでした。', failed: [file.name] });
     }
   };
 
   const triggerPadStart = React.useCallback((padId: number) => {
-    if (reorderingRef.current) return;
+    if (reorderingRef.current || projectBusy.current) return;
     const pad = padsRef.current.find(p => p.id === padId);
     if (!pad || !pad.buffer) return;
 
@@ -352,169 +341,127 @@ export default function App() {
 
   const [isSaving, setIsSaving] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
+  const minPadAreaWidth = visibleCols * 88;
 
   const handleSaveProject = async () => {
+    if (projectBusy.current) return;
+    projectBusy.current = true;
     setIsSaving(true);
+    setProjectNotice(null);
+    const failed: string[] = [];
     try {
-      const serializedPads = await Promise.all(pads.map(async pad => {
+      const serializedPads: ProjectState['pads'] = [];
+      for (const [index, pad] of pads.entries()) {
         const { buffer, isPlaying, progress, ...rest } = pad;
-        let base64Data = null;
-        if (rest.audioUrl && rest.audioUrl.startsWith('blob:')) {
+        let audioData: string | null = null;
+        if (buffer || rest.audioUrl) {
           try {
-            const res = await fetch(rest.audioUrl);
-            const blob = await res.blob();
-            base64Data = await new Promise<string>((resolve) => {
-              const reader = new FileReader();
-              reader.onloadend = () => resolve(reader.result as string);
-              reader.readAsDataURL(blob);
-            });
-          } catch (e) {
-            console.error('Failed to encode audio for pad ' + pad.id, e);
+            if (!rest.audioUrl || !buffer) throw new Error('Audio not available');
+            audioData = await encodeProjectAudio(rest.audioUrl);
+          } catch (error) {
+            failed.push(padLabel(index, pad.name));
+            console.error('Could not save audio', error);
           }
         }
-        return { ...rest, audioData: base64Data };
-      }));
-      const project = {
-        channels,
-        master,
-        pads: serializedPads,
-        cues
+        serializedPads.push({ ...rest, audioUrl: null, audioData });
+      }
+      if (failed.length) {
+        setProjectNotice({ title: '保存できなかった音源があります。ファイルは作成していません。', failed });
+        return;
+      }
+      const project: ProjectState = {
+        channels, master, pads: serializedPads, cues,
+        layout: { columns: visibleCols }, pageShortcuts,
       };
       const blob = new Blob([JSON.stringify(project)], { type: 'application/json' });
       const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = 'cueplay-project.json';
-      a.click();
-      URL.revokeObjectURL(url);
-    } catch(err) {
-      console.error("Save failed", err);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = 'cueplay-project.json';
+      document.body.append(link);
+      link.click();
+      link.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
+    } catch (error) {
+      console.error('Project save failed', error);
+      setProjectNotice({ title: 'プロジェクトを保存できませんでした。' });
     } finally {
+      projectBusy.current = false;
       setIsSaving(false);
     }
   };
 
-  const handleLoadProject = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
+  const handleLoadProject = async (event: React.ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    event.target.value = '';
+    if (!file || projectBusy.current || recordingPadId !== null) return;
+    projectBusy.current = true;
     setIsLoading(true);
-    const reader = new FileReader();
-    reader.onload = async (event) => {
-      try {
-        const project = JSON.parse(event.target?.result as string) as any;
-        if (
-          !project ||
-          !Array.isArray(project.channels) ||
-          !Array.isArray(project.pads) ||
-          !project.master ||
-          typeof project.master !== 'object'
-        ) {
-          throw new Error('Invalid CuePlay project file.');
-        }
-
-        demoLoadGeneration.current++;
-        engine.stopAll();
-        heldPadKeys.current.clear();
-        padsRef.current.forEach((pad) => {
-          if (pad.audioUrl?.startsWith('blob:')) URL.revokeObjectURL(pad.audioUrl);
-        });
-
-        setChannels(prev => prev.map(c => {
-          const loadedChannel = project.channels.find((lc: any) => lc.id === c.id);
-          if (loadedChannel) {
-            return { ...c, ...loadedChannel };
-          }
-          return c;
-        }));
-        
-        const loadedMaster = project.master;
-        if (loadedMaster.effect !== undefined) {
-          setMaster({
-            volume: loadedMaster.volume ?? 50,
-            pan: loadedMaster.pan ?? 50,
-            high: loadedMaster.high ?? 50,
-            mid: loadedMaster.mid ?? 50,
-            low: loadedMaster.low ?? 50,
-            effects: {
-              reverb: { on: loadedMaster.effect === 'reverb', amount: loadedMaster.effect === 'reverb' ? loadedMaster.effectAmount : 0 },
-              delay: { on: loadedMaster.effect === 'delay', amount: loadedMaster.effect === 'delay' ? loadedMaster.effectAmount : 0 },
-              radio: { on: loadedMaster.effect === 'radio', amount: loadedMaster.effect === 'radio' ? loadedMaster.effectAmount : 0 },
-              muffle: { on: loadedMaster.effect === 'muffle', amount: loadedMaster.effect === 'muffle' ? loadedMaster.effectAmount : 0 },
-            }
-          });
-        } else {
-          if (loadedMaster.effects) {
-            for (const fx of ['reverb', 'delay', 'radio', 'muffle']) {
-              if (loadedMaster.effects[fx]) {
-                if (!loadedMaster.effects[fx].on) {
-                  loadedMaster.effects[fx].amount = 0;
-                } else if (loadedMaster.effects[fx].amount === 0) {
-                  loadedMaster.effects[fx].on = false;
-                }
-              }
-            }
-          }
-          setMaster(loadedMaster);
-        }
-
-        // Restore the cue list as part of the project state.
-        // Older project files do not contain cues, so treat them as empty.
-        setCues(Array.isArray(project.cues) ? project.cues : []);
-        setCurrentCueIdx(0);
-
-        setMoveSource(null);
-        const loadedById = new Map<number, Partial<PadState>>();
-        for (const saved of project.pads) {
-          if (saved && Number.isInteger(saved.id) && saved.id >= 0 && saved.id < padsRef.current.length) {
-            loadedById.set(saved.id, saved);
-          }
-        }
-        const padIds = [...loadedById.keys()];
-        setPads(prev => {
-          const currentById = new Map(prev.map(p => [p.id, p]));
-          const missingIds = prev.map(p => p.id).filter(id => !loadedById.has(id)).sort((a, b) => a - b);
-          return assignPadSlots([...padIds, ...missingIds].map(id => ({
-            ...currentById.get(id)!,
-            name: '',
-            memo: '',
-            ...loadedById.get(id),
-            isPlaying: false,
-            progress: 0,
-            buffer: null,
-            audioUrl: null,
-          })), visibleCols);
-        });
-
-        // Load buffers asynchronously
-        for (const lp of project.pads) {
-          let buffer = null;
-          let finalAudioUrl = lp.audioUrl && !lp.audioUrl.startsWith('blob:') ? lp.audioUrl : null;
-          
+    setProjectNotice(null);
+    const stagedUrls: string[] = [];
+    let applied = false;
+    try {
+      const project = parseProject(JSON.parse(await file.text()));
+      const columns = project.layout?.columns ?? inferLegacyColumns(project.pads) ?? visibleCols;
+      const shortcuts = project.pageShortcuts ?? null;
+      const loadedById = new Map(project.pads.map(pad => [pad.id, pad]));
+      const defaults = initialPads();
+      const missingIds = defaults.map(pad => pad.id).filter(id => !loadedById.has(id));
+      const ids = [...loadedById.keys(), ...missingIds];
+      const nextPads: PadState[] = [];
+      const failed: string[] = [];
+      for (const [index, id] of ids.entries()) {
+        const saved = loadedById.get(id);
+        const { audioData, ...metadata } = saved ?? {};
+        let buffer: AudioBuffer | null = null;
+        let audioUrl: string | null = null;
+        if (audioData != null || saved?.audioUrl || (saved?.name && saved.duration > 0)) {
           try {
-            if (lp.audioData) {
-              const res = await fetch(lp.audioData);
-              const blob = await res.blob();
-              finalAudioUrl = URL.createObjectURL(blob);
-              buffer = await engine.loadAudio(new File([blob], lp.name || 'audio.webm')); 
-            } else if (finalAudioUrl && finalAudioUrl.startsWith('http')) {
-              buffer = await engine.loadAudioFromUrl(finalAudioUrl);
-            }
-          } catch (e) {
-            console.error("Failed to load audio for pad", lp.id, e);
-          }
-
-          if (buffer || finalAudioUrl) {
-            setPads(curr => curr.map(c => c.id === lp.id ? { ...c, audioUrl: finalAudioUrl, buffer } : c));
+            const blob = await readProjectAudio(audioData, saved?.audioUrl ?? null);
+            buffer = await engine.loadAudio(new File([blob], saved?.name || 'audio'));
+            audioUrl = URL.createObjectURL(blob);
+            stagedUrls.push(audioUrl);
+          } catch (error) {
+            failed.push(padLabel(index, saved?.name));
+            console.error('Could not restore audio', error);
           }
         }
-      } catch (err) {
-        console.error("Failed to load project", err);
-      } finally {
-        setIsLoading(false);
+        nextPads.push({ ...defaults[id], ...metadata, id, buffer, audioUrl, isPlaying: false, progress: 0 });
       }
-    };
-    reader.readAsText(file);
-    e.target.value = ''; // Reset input
+      if (failed.length) {
+        setProjectNotice({ title: '読み込めない音源があります。現在のプロジェクトは保持されました。', failed });
+        return;
+      }
+
+      demoLoadGeneration.current++;
+      cueGeneration.current++;
+      engine.stopAll();
+      heldPadKeys.current.clear();
+      padsRef.current.forEach(pad => {
+        if (pad.audioUrl?.startsWith('blob:')) URL.revokeObjectURL(pad.audioUrl);
+      });
+      setChannels(initialChannels().map(channel => ({
+        ...channel, ...project.channels.find(saved => saved.id === channel.id),
+      })));
+      setMaster(project.master);
+      setPads(assignPadSlots(nextPads, columns));
+      setLayoutColumns(columns);
+      if (shortcuts) setPageShortcuts(shortcuts);
+      setCues(project.cues);
+      selectCue(0);
+      setCurrentPage(0);
+      setSettingsPadId(null);
+      setShowPageShortcuts(false);
+      cancelPadMove();
+      applied = true;
+    } catch (error) {
+      console.error('Project load failed', error);
+      setProjectNotice({ title: 'プロジェクトを読み込めませんでした。現在のプロジェクトは保持されました。' });
+    } finally {
+      if (!applied) stagedUrls.forEach(url => URL.revokeObjectURL(url));
+      projectBusy.current = false;
+      setIsLoading(false);
+    }
   };
 
 
@@ -570,12 +517,15 @@ export default function App() {
   };
 
   const handleStopAll = React.useCallback(() => {
+    cueGeneration.current++;
     engine.stopAll();
     setPads(prev => prev.map(p => ({ ...p, isPlaying: false, progress: 0 })));
   }, []);
 
   const handleClearAll = () => {
+    if (projectBusy.current) return;
     demoLoadGeneration.current++;
+    cueGeneration.current++;
     engine.stopAll();
     setMoveSource(null);
     setPads(prev => prev.map(p => ({
@@ -595,24 +545,20 @@ export default function App() {
       if (pad.audioUrl?.startsWith('blob:')) URL.revokeObjectURL(pad.audioUrl);
     });
     setCues([]);
-    setCurrentCueIdx(0);
+    selectCue(0);
+    setProjectNotice(null);
     setShowClearConfirm(false);
   };
 
   // Keep refs for shortcut handlers to avoid stale state
   const cuesRef = React.useRef(cues);
-  const currentCueIdxRef = React.useRef(currentCueIdx);
 
   useEffect(() => {
     cuesRef.current = cues;
   }, [cues]);
 
-  useEffect(() => {
-    currentCueIdxRef.current = currentCueIdx;
-  }, [currentCueIdx]);
-
   const handleGo = React.useCallback(() => {
-    if (reorderingRef.current) return;
+    if (reorderingRef.current || projectBusy.current) return;
     const list = cuesRef.current;
     const idx = currentCueIdxRef.current;
     if (list.length === 0) return;
@@ -637,13 +583,8 @@ export default function App() {
       }, action.delay * 1000);
     });
 
-    if (idx < list.length - 1) {
-      setCurrentCueIdx(idx + 1);
-    } else {
-      setCurrentCueIdx(0);
-      console.log(`[CUE] Reached end of list. Looping to start.`);
-    }
-  }, [triggerPadStart, triggerPadStop]);
+    selectCue(idx + 1);
+  }, [selectCue, triggerPadStart, triggerPadStop]);
 
   const totalPages = Math.max(1, Math.ceil(pads.length / padsPerPage));
 
@@ -804,15 +745,15 @@ export default function App() {
         <div className="flex-1 flex items-center justify-center gap-4">
             <button 
               onClick={handleGo}
-              disabled={isReordering || cues.length === 0}
+              disabled={isLoading || isSaving || isReordering || cues.length === 0 || runEnded}
               className={`flex items-center gap-3 px-8 py-2 rounded-xl border transition-all active:scale-95 group relative overflow-hidden
-                ${!isReordering && cues.length > 0
+                ${!isLoading && !isSaving && !isReordering && cues.length > 0 && !runEnded
                   ? 'bg-[#f59e8b] text-black border-white/20 shadow-[0_0_20px_rgba(245,158,139,0.3)] hover:brightness-110' 
                   : 'bg-[#1a1a1e] text-[#3f3f46] border-[#3f3f46]/20 opacity-50 cursor-not-allowed'}
               `}
             >
               <div className="flex flex-col items-center">
-                <span className="text-2xl font-black italic tracking-tighter leading-none">GO</span>
+                <span className="text-2xl font-black italic tracking-tighter leading-none">{runEnded ? '終了' : 'GO'}</span>
                 <span className="text-[7px] font-bold tracking-[0.2em] opacity-60 uppercase">Space</span>
               </div>
               <div className={`w-2 h-2 rounded-full ${cues.length > 0 ? 'bg-black/30' : 'bg-[#3f3f46]'} group-hover:scale-125 transition-transform`} />
@@ -856,7 +797,7 @@ export default function App() {
           <label className="tour-load-btn flex items-center gap-2 bg-[#0a0a0c] hover:bg-[#16161a] border border-[#3f3f46]/40 px-4 py-2 min-h-11 lg:min-h-0 rounded-xl text-[11px] font-bold transition-all text-[#718096] hover:text-white cursor-pointer group" title="プロジェクト読込">
             <FolderOpen size={16} className={`group-hover:scale-110 transition-transform ${isLoading ? 'animate-pulse text-[#8ab4f8]' : ''}`} />
             <span className="hidden lg:inline uppercase italic font-black">{isLoading ? 'LOADING...' : 'LOAD'}</span>
-            <input type="file" accept=".json" className="hidden" onChange={handleLoadProject} disabled={isLoading || isSaving} />
+            <input type="file" accept=".json" className="hidden" onChange={handleLoadProject} disabled={isLoading || isSaving || recordingPadId !== null} />
           </label>
           <button onClick={handleSaveProject} disabled={isLoading || isSaving} className="flex items-center gap-2 bg-[#0a0a0c] hover:bg-[#16161a] border border-[#3f3f46]/40 px-4 py-2 min-h-11 lg:min-h-0 rounded-xl text-[11px] font-bold transition-all text-[#718096] hover:text-white group flex-shrink-0" title="プロジェクト保存">
             <Download size={16} className={`group-hover:scale-110 transition-transform ${isSaving ? 'animate-bounce text-[#8ab4f8]' : ''}`} />
@@ -899,10 +840,28 @@ export default function App() {
         </div>
       )}
 
-      <div ref={workspaceRef} className="flex-1 min-h-0 flex flex-col lg:flex-row gap-2 overflow-y-auto custom-scrollbar">
+      {projectNotice && (
+        <div role="alert" className="mb-1 shrink-0 rounded-lg border border-[#f59e8b]/40 bg-[#16161a] px-3 py-2 text-xs text-[#f59e8b]">
+          <div className="flex items-center justify-between gap-2">
+            <span>{projectNotice.title}</span>
+            <button type="button" aria-label="通知を閉じる" onClick={() => setProjectNotice(null)}
+              onKeyDown={event => { if (event.key === ' ') event.stopPropagation(); }}
+              className="grid size-9 shrink-0 place-items-center rounded-lg hover:bg-[#202026]">
+              <X size={16} aria-hidden="true" />
+            </button>
+          </div>
+          {projectNotice.failed && (
+            <ul className="max-h-24 overflow-y-auto break-all">
+              {projectNotice.failed.map((name, index) => <li key={index}>{name}</li>)}
+            </ul>
+          )}
+        </div>
+      )}
+
+      <div ref={workspaceRef} className="flex-1 min-h-0 flex flex-col lg:flex-row items-start lg:items-stretch gap-2 overflow-auto custom-scrollbar">
         
         {/* Left Column (Pads + Channels) */}
-        <div className={`flex-1 flex flex-col gap-2 min-w-0 min-h-min ${mobileTab === 'pads' || mobileTab === 'mixer' ? 'flex' : 'hidden lg:flex'}`}>
+        <div style={{ minWidth: minPadAreaWidth }} className={`w-full lg:w-auto flex-1 flex flex-col gap-2 min-h-min ${mobileTab === 'pads' || mobileTab === 'mixer' ? 'flex' : 'hidden lg:flex'}`}>
           
           {/* Pads Section */}
           <div className={`tour-pads flex-1 flex flex-col gap-2 min-w-0 min-h-min ${mobileTab !== 'pads' ? 'hidden lg:flex' : 'flex'}`}>
@@ -1012,8 +971,13 @@ export default function App() {
                <div className="flex items-center justify-between mb-3 shrink-0">
                  <div className="flex flex-col">
                    <span className="text-[10px] font-black italic tracking-widest text-[#f59e8b] uppercase">Cue List</span>
-                   <span className="text-[9px] font-mono text-[#718096] uppercase">{currentCueIdx + 1} / {cues.length || 0}</span>
+                   <span className="text-[9px] font-mono text-[#718096] uppercase">{runEnded ? '最終キュー実行済み' : `${cues.length ? currentCueIdx + 1 : 0} / ${cues.length}`}</span>
                  </div>
+                 {runEnded && (
+                   <button type="button" onClick={() => selectCue(0)}
+                     onKeyDown={event => { if (event.key === ' ') event.stopPropagation(); }}
+                     className="rounded-lg px-2 py-2 text-xs text-[#f59e8b] hover:bg-[#202026]">先頭に戻る</button>
+                 )}
                </div>
 
                <div className="flex-1 overflow-y-auto custom-scrollbar space-y-1.5 pr-1">
@@ -1026,7 +990,7 @@ export default function App() {
                    cues.map((cue, idx) => (
                      <div 
                        key={cue.id}
-                       onClick={() => setCurrentCueIdx(idx)}
+                       onClick={() => selectCue(idx)}
                        className={`group flex items-center gap-3 p-3 rounded-xl border transition-all cursor-pointer ${
                          idx === currentCueIdx 
                            ? 'bg-[#f59e8b]/10 border-[#f59e8b] shadow-[0_15px_30px_rgba(245,158,139,0.1)]' 
@@ -1054,7 +1018,8 @@ export default function App() {
                          onClick={(e) => {
                            e.stopPropagation();
                            setCues(prev => prev.filter(c => c.id !== cue.id));
-                           if (currentCueIdx >= idx && currentCueIdx > 0) setCurrentCueIdx(prev => prev - 1);
+                           if (runEnded || (idx < currentCueIdx && currentCueIdx > 0)) selectCue(currentCueIdx - 1);
+                           else if (idx === currentCueIdx && idx === cues.length - 1) selectCue(Math.max(0, idx - 1));
                          }}
                          type="button"
                          aria-label="キューを削除"
@@ -1070,14 +1035,14 @@ export default function App() {
                <div className="mt-3 pt-3 border-t border-white/5 flex gap-2 shrink-0 lg:hidden">
                  <button 
                    onClick={handleGo}
-                   disabled={isReordering || cues.length === 0}
+                   disabled={isLoading || isSaving || isReordering || cues.length === 0 || runEnded}
                    className={`flex-1 flex items-center justify-center gap-2 py-2.5 rounded-xl border transition-all active:scale-95 group relative overflow-hidden text-sm font-black italic tracking-wider
-                     ${!isReordering && cues.length > 0
+                     ${!isLoading && !isSaving && !isReordering && cues.length > 0 && !runEnded
                        ? 'bg-[#f59e8b] text-black border-white/20 shadow-[0_0_15px_rgba(245,158,139,0.3)] hover:brightness-110' 
                        : 'bg-[#1a1a1e] text-[#3f3f46] border-[#3f3f46]/20 opacity-50 cursor-not-allowed'}
                    `}
                  >
-                   GO !
+                   {runEnded ? '終了' : 'GO !'}
                  </button>
                  <button onClick={handleStopAll} className="aspect-square flex items-center justify-center p-2 rounded-xl bg-red-500/10 text-red-500 hover:bg-red-500 hover:text-white transition-all border border-red-500/20" title="Stop All">
                    <StopCircle size={18} />

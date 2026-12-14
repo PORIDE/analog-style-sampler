@@ -73,7 +73,9 @@ export interface MasterState {
 
 export interface ProjectState {
   channels: ChannelState[];
-  pads: Omit<PadState, 'buffer' | 'isPlaying' | 'progress'>[];
+  pads: (Omit<PadState, 'buffer' | 'isPlaying' | 'progress'> & { audioData?: string | null })[];
   master: MasterState;
   cues: Cue[];
+  layout?: { columns: number };
+  pageShortcuts?: { previous: string; next: string };
 }
