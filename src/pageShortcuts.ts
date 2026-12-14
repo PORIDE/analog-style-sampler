@@ -1,6 +1,6 @@
 const storageKey = 'cueplay-page-shortcuts';
 
-export const defaultPageShortcuts = { previous: 'PageUp', next: 'PageDown' };
+export const defaultPageShortcuts = { previous: 'ArrowLeft', next: 'ArrowRight' };
 
 // Leave ordinary typing, pad keys, GO, and emergency stop available.
 export const pageShortcutKeys = ['PageUp', 'PageDown', 'ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Insert', 'Delete', 'Home', 'End'];

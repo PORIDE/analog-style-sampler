@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { Joyride, STATUS, EVENTS, Step } from 'react-joyride';
-import { X, Save, FolderOpen, RefreshCw, Trash2, StopCircle, HelpCircle, Download, Keyboard } from 'lucide-react';
+import { X, Save, FolderOpen, RefreshCw, Trash2, StopCircle, HelpCircle, Download, Keyboard, ArrowLeftRight } from 'lucide-react';
 import { Knob } from './components/Knob';
 import { Fader } from './components/Fader';
 import { PadSettingsModal } from './components/PadSettingsModal';
@@ -102,6 +102,9 @@ export default function App() {
   const [pageShortcuts, setPageShortcuts] = useState(readPageShortcuts);
   const [showPageShortcuts, setShowPageShortcuts] = useState(false);
   const [moveSource, setMoveSource] = useState<number | null>(null);
+  const [isReordering, setIsReordering] = useState(false);
+  const reorderingRef = useRef(false);
+  const cueGeneration = useRef(0);
   const [moveStatus, setMoveStatus] = useState('');
   const heldPadKeys = useRef(new Map<string, number>());
   const pageBarRef = useRef<HTMLDivElement>(null);
@@ -231,6 +234,7 @@ export default function App() {
   };
 
   const triggerPadStart = React.useCallback((padId: number) => {
+    if (reorderingRef.current) return;
     const pad = padsRef.current.find(p => p.id === padId);
     if (!pad || !pad.buffer) return;
 
@@ -527,7 +531,7 @@ export default function App() {
   };
 
   const swapPads = (sourceId: number, targetId: number) => {
-    if (isLoading || isSaving || sourceId === targetId) return;
+    if (!reorderingRef.current || isLoading || isSaving || sourceId === targetId) return;
     const source = padsRef.current.find(pad => pad.id === sourceId);
     const target = padsRef.current.find(pad => pad.id === targetId);
     if (!source?.buffer || !target) return;
@@ -549,6 +553,14 @@ export default function App() {
   const cancelPadMove = () => {
     setMoveSource(null);
     setMoveStatus('');
+  };
+
+  const toggleReordering = () => {
+    const next = !reorderingRef.current;
+    if (next) cueGeneration.current++;
+    reorderingRef.current = next;
+    setIsReordering(next);
+    cancelPadMove();
   };
 
   const formatVolume = (v: number) => {
@@ -600,6 +612,7 @@ export default function App() {
   }, [currentCueIdx]);
 
   const handleGo = React.useCallback(() => {
+    if (reorderingRef.current) return;
     const list = cuesRef.current;
     const idx = currentCueIdxRef.current;
     if (list.length === 0) return;
@@ -610,8 +623,10 @@ export default function App() {
     if (engine.ctx.state !== 'running') void engine.ctx.resume().catch(console.error);
     console.log(`[CUE] Triggering Cue ${idx + 1}: ${currentCue.label}`);
 
+    const generation = cueGeneration.current;
     currentCue.actions.forEach(action => {
       setTimeout(() => {
+        if (generation !== cueGeneration.current) return;
         if (action.type === 'start') {
           console.log(`[CUE] ACTION: START Pad ${action.padId}`);
           triggerPadStart(action.padId);
@@ -652,6 +667,8 @@ export default function App() {
         setCurrentPage(page => Math.max(0, Math.min(totalPages - 1, page + step)));
         return;
       }
+
+      if (reorderingRef.current) return;
 
       // Space key for GO button
       if (key === ' ' || key === 'spacebar') {
@@ -787,9 +804,9 @@ export default function App() {
         <div className="flex-1 flex items-center justify-center gap-4">
             <button 
               onClick={handleGo}
-              disabled={cues.length === 0}
+              disabled={isReordering || cues.length === 0}
               className={`flex items-center gap-3 px-8 py-2 rounded-xl border transition-all active:scale-95 group relative overflow-hidden
-                ${cues.length > 0 
+                ${!isReordering && cues.length > 0
                   ? 'bg-[#f59e8b] text-black border-white/20 shadow-[0_0_20px_rgba(245,158,139,0.3)] hover:brightness-110' 
                   : 'bg-[#1a1a1e] text-[#3f3f46] border-[#3f3f46]/20 opacity-50 cursor-not-allowed'}
               `}
@@ -823,6 +840,13 @@ export default function App() {
         </div>
 
         <div className="flex w-full justify-end gap-2 items-center pt-1 border-t border-l-0 border-[#3f3f46]/50 lg:w-auto lg:justify-start lg:pt-0 lg:pl-4 lg:border-t-0 lg:border-l">
+          <button type="button" onClick={toggleReordering} disabled={!isReordering && (isLoading || isSaving || recordingPadId !== null)}
+            aria-pressed={isReordering}
+            onKeyDown={(event) => { if (event.key === ' ') event.stopPropagation(); }}
+            className="flex min-h-11 shrink-0 items-center gap-1.5 rounded-xl border border-[#3f3f46]/40 bg-[#0a0a0c] px-2 text-[11px] font-bold text-[#a1a1aa] hover:text-white focus-visible:outline-2 focus-visible:outline-[#8ab4f8] aria-pressed:border-[#8ab4f8] aria-pressed:text-[#8ab4f8] disabled:opacity-40 lg:min-h-9">
+            <ArrowLeftRight size={14} aria-hidden="true" />
+            {isReordering ? '並び替え完了' : '並び替え'}
+          </button>
           <button type="button" onClick={() => setShowPageShortcuts(true)} className="flex items-center justify-center bg-[#0a0a0c] hover:bg-[#16161a] border border-[#3f3f46]/40 w-11 h-11 lg:w-9 lg:h-9 rounded-xl transition-all text-[#718096] hover:text-white" title="ページ切り替えキー" aria-label="ページ切り替えキー">
             <Keyboard size={18} aria-hidden="true" />
           </button>
@@ -868,6 +892,13 @@ export default function App() {
         </button>
       </div>
 
+      {isReordering && (
+        <div role="status" className="mb-1 shrink-0 rounded-lg border border-[#8ab4f8]/30 bg-[#16161a] px-2 py-1 text-xs text-[#a1a1aa]">
+          <span className="font-bold text-[#8ab4f8]">並び替え中・再生操作オフ</span>
+          {'　'}{moveStatus || 'パッドをドラッグ、または移動元と移動先を選択。'}
+        </div>
+      )}
+
       <div ref={workspaceRef} className="flex-1 min-h-0 flex flex-col lg:flex-row gap-2 overflow-y-auto custom-scrollbar">
         
         {/* Left Column (Pads + Channels) */}
@@ -881,7 +912,7 @@ export default function App() {
             >
               {pads.slice(currentPage * padsPerPage, (currentPage + 1) * padsPerPage).map((pad) => (
                 <Pad 
-                  key={pad.id}
+                  key={`${isReordering}-${pad.id}`}
                   pad={pad}
                   isRecording={recordingPadId === pad.id}
                   onPointerDown={handlePadPointerDown}
@@ -893,6 +924,7 @@ export default function App() {
                   onStartRecording={startRecording}
                   onStopRecording={stopRecording}
                   onAddToCue={addPadToCue}
+                  isReordering={isReordering}
                   moveSource={moveSource}
                   moveDisabled={isLoading || isSaving}
                   onSelectMove={(id) => {
@@ -1038,9 +1070,9 @@ export default function App() {
                <div className="mt-3 pt-3 border-t border-white/5 flex gap-2 shrink-0 lg:hidden">
                  <button 
                    onClick={handleGo}
-                   disabled={cues.length === 0}
+                   disabled={isReordering || cues.length === 0}
                    className={`flex-1 flex items-center justify-center gap-2 py-2.5 rounded-xl border transition-all active:scale-95 group relative overflow-hidden text-sm font-black italic tracking-wider
-                     ${cues.length > 0 
+                     ${!isReordering && cues.length > 0
                        ? 'bg-[#f59e8b] text-black border-white/20 shadow-[0_0_15px_rgba(245,158,139,0.3)] hover:brightness-110' 
                        : 'bg-[#1a1a1e] text-[#3f3f46] border-[#3f3f46]/20 opacity-50 cursor-not-allowed'}
                    `}
@@ -1100,14 +1132,6 @@ export default function App() {
             </div>
 
         </div>
-      </div>
-
-      <div className={moveSource !== null ? 'absolute bottom-2 left-2 z-30 flex items-center gap-2 rounded-lg bg-[#16161a] pl-3 pr-1 text-xs' : 'sr-only'}>
-        <span role="status">{moveStatus}</span>
-        {moveSource !== null && (
-          <button type="button" className="min-h-11 rounded-lg px-2 text-[#8ab4f8] hover:bg-[#202026]" onClick={cancelPadMove}
-            onKeyDown={(event) => { if (event.key === ' ') event.stopPropagation(); }}>キャンセル</button>
-        )}
       </div>
 
       {showPageShortcuts && <PageShortcutsModal value={pageShortcuts} onClose={() => setShowPageShortcuts(false)} onSave={(value) => {

@@ -1,5 +1,5 @@
 import React from 'react';
-import { Settings, RefreshCw, Upload, Mic, Square, GripVertical } from 'lucide-react';
+import { Settings, RefreshCw, Upload, Mic, Square } from 'lucide-react';
 import { Waveform } from './Waveform';
 import { PadState } from '../types';
 
@@ -15,6 +15,7 @@ interface PadProps {
   onStartRecording: (padId: number) => void;
   onStopRecording: () => void;
   onAddToCue: (padId: number) => void;
+  isReordering: boolean;
   moveSource: number | null;
   moveDisabled: boolean;
   onSelectMove: (padId: number) => void;
@@ -33,6 +34,7 @@ export const Pad: React.FC<PadProps> = ({
   onStartRecording,
   onStopRecording,
   onAddToCue,
+  isReordering,
   moveSource,
   moveDisabled,
   onSelectMove,
@@ -64,6 +66,70 @@ export const Pad: React.FC<PadProps> = ({
       longPressTimerRef.current = null;
     }
   };
+
+  React.useEffect(() => clearLongPress, []);
+
+  if (isReordering) {
+    const selected = moveSource === pad.id;
+    const isTarget = moveSource !== null && !selected;
+    const name = pad.name || (pad.buffer ? '音源' : '空きパッド');
+    return (
+      <div data-pad-id={pad.id} className="relative h-full"
+        onDragOver={(event) => { event.preventDefault(); event.dataTransfer.dropEffect = 'none'; }}
+        onDrop={(event) => event.preventDefault()}
+      >
+        <button
+          type="button"
+          aria-label={isTarget ? `${name}と入れ替え（${pad.keybind.toUpperCase()}）` : `${name}を選択（${pad.keybind.toUpperCase()}）`}
+          aria-pressed={selected}
+          disabled={moveDisabled || pad.isPlaying || isRecording || (!pad.buffer && !isTarget)}
+          className={`flex h-full w-full touch-none flex-col justify-between overflow-hidden rounded-xl border-2 p-2 text-left focus-visible:outline-2 focus-visible:outline-[#8ab4f8] disabled:opacity-50 md:p-3
+            ${selected ? 'border-[#8ab4f8] bg-[#1c2b36]' : 'border-[#3f3f46] bg-[#202026] enabled:hover:border-[#8ab4f8]'}
+            ${pad.buffer ? 'cursor-grab active:cursor-grabbing' : 'cursor-pointer'}`}
+          onPointerDown={(event) => {
+            if (!pad.buffer || !event.isPrimary || event.button !== 0) return;
+            suppressClick.current = false;
+            event.currentTarget.setPointerCapture(event.pointerId);
+            drag.current = { x: event.clientX, y: event.clientY, target: null, moved: false };
+          }}
+          onPointerMove={(event) => {
+            const state = drag.current;
+            if (!state || !event.isPrimary) return;
+            const threshold = event.pointerType === 'touch' ? 12 : 6;
+            if (!state.moved && Math.hypot(event.clientX - state.x, event.clientY - state.y) < threshold) return;
+            state.moved = true;
+            const target = targetAt(event.clientX, event.clientY);
+            if (target === state.target) return;
+            state.target?.removeAttribute('data-pad-drop-target');
+            state.target = target;
+            if (target?.dataset.padId !== String(pad.id)) target?.setAttribute('data-pad-drop-target', '');
+          }}
+          onPointerUp={(event) => {
+            if (!event.isPrimary) return;
+            if (drag.current?.moved) {
+              suppressClick.current = true;
+              const targetId = targetAt(event.clientX, event.clientY)?.dataset.padId;
+              if (targetId !== undefined) onSwap(pad.id, Number(targetId));
+            }
+            clearDrag();
+          }}
+          onLostPointerCapture={clearDrag}
+          onPointerCancel={clearDrag}
+          onContextMenu={(event) => event.preventDefault()}
+          onClick={(event) => {
+            if (!suppressClick.current || event.detail === 0) {
+              if (isTarget) onSwap(moveSource, pad.id);
+              else onSelectMove(pad.id);
+            }
+            suppressClick.current = false;
+          }}
+        >
+          <span className="font-mono text-[10px] font-bold uppercase text-[#a1a1aa]">{pad.keybind}</span>
+          <span className="w-full truncate text-xs font-bold text-[#8ab4f8]">{name}</span>
+        </button>
+      </div>
+    );
+  }
 
   return (
     <div 
@@ -139,51 +205,6 @@ export const Pad: React.FC<PadProps> = ({
                 )}
               </div>
               <div className="flex gap-1 items-center shrink-0">
-                <button
-                  type="button"
-                  aria-label={`${pad.name || '音源'}を移動`}
-                  aria-pressed={moveSource === pad.id}
-                  title="ドラッグまたは選択して移動"
-                  disabled={moveDisabled || isRecording || pad.isPlaying || (moveSource !== null && moveSource !== pad.id)}
-                  className="touch-none flex size-6 md:size-5 items-center justify-center rounded text-[#a1a1aa] hover:bg-black/60 aria-pressed:bg-[#8ab4f8] aria-pressed:text-black cursor-grab active:cursor-grabbing disabled:opacity-40"
-                  onPointerDown={(event) => {
-                    event.stopPropagation();
-                    if (!event.isPrimary || event.button !== 0) return;
-                    suppressClick.current = false;
-                    event.currentTarget.setPointerCapture(event.pointerId);
-                    drag.current = { x: event.clientX, y: event.clientY, target: null, moved: false };
-                  }}
-                  onPointerMove={(event) => {
-                    const state = drag.current;
-                    if (!state || !event.isPrimary) return;
-                    const threshold = event.pointerType === 'touch' ? 12 : 6;
-                    if (!state.moved && Math.hypot(event.clientX - state.x, event.clientY - state.y) < threshold) return;
-                    state.moved = true;
-                    const target = targetAt(event.clientX, event.clientY);
-                    if (target === state.target) return;
-                    state.target?.removeAttribute('data-pad-drop-target');
-                    state.target = target;
-                    if (target?.dataset.padId !== String(pad.id)) target?.setAttribute('data-pad-drop-target', '');
-                  }}
-                  onPointerUp={(event) => {
-                    if (!event.isPrimary) return;
-                    if (drag.current?.moved) {
-                      suppressClick.current = true;
-                      const targetId = targetAt(event.clientX, event.clientY)?.dataset.padId;
-                      if (targetId !== undefined) onSwap(pad.id, Number(targetId));
-                    }
-                    clearDrag();
-                  }}
-                  onLostPointerCapture={clearDrag}
-                  onPointerCancel={clearDrag}
-                  onKeyDown={(event) => { if (event.key === ' ') event.stopPropagation(); }}
-                  onClick={(event) => {
-                    if (!suppressClick.current || event.detail === 0) onSelectMove(pad.id);
-                    suppressClick.current = false;
-                  }}
-                >
-                  <GripVertical size={14} aria-hidden="true" />
-                </button>
                 <button
                   type="button"
                   aria-label={`パッド ${pad.id + 1} の設定`}
@@ -292,16 +313,6 @@ export const Pad: React.FC<PadProps> = ({
           }} 
         />
       </div>
-
-      {moveSource !== null && moveSource !== pad.id && (
-        <button
-          type="button"
-          aria-label={pad.name ? `${pad.name}と入れ替え` : `空きパッド ${pad.id + 1} に移動`}
-          onClick={() => onSwap(moveSource, pad.id)}
-          onKeyDown={(event) => { if (event.key === ' ') event.stopPropagation(); }}
-          className="absolute inset-0 z-30 rounded-xl border border-dashed border-[#8ab4f8]/60 bg-[#8ab4f8]/5 hover:bg-[#8ab4f8]/20"
-        />
-      )}
 
       {showMenu && (
         <>
