@@ -5,10 +5,14 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta name="description" content="ブラウザ上で動作するアナログ風サンプラー CuePlay" />
     <meta name="theme-color" content="#0f0f12" />
+    <style>html { background: #0f0f12; color: #fff; color-scheme: dark; }</style>
     <title>CuePlay</title>
   </head>
   <body>
-    <div id="root"></div>
+    <div id="root">
+      <p id="startup-status" role="status" style="padding:1rem;font:1rem system-ui,sans-serif">CuePlayを読み込んでいます…</p>
+      <noscript><p style="padding:1rem">CuePlayを使うにはJavaScriptを有効にしてください。</p></noscript>
+    </div>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

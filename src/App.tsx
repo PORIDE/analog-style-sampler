@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { Joyride, STATUS, EVENTS, Step } from 'react-joyride';
-import { X, Save, FolderOpen, RefreshCw, Trash2, StopCircle, HelpCircle, Download } from 'lucide-react';
+import { X, Save, FolderOpen, RefreshCw, Trash2, StopCircle, HelpCircle, Download, Keyboard } from 'lucide-react';
 import { Knob } from './components/Knob';
 import { Fader } from './components/Fader';
 import { PadSettingsModal } from './components/PadSettingsModal';
@@ -13,6 +13,8 @@ import { ChannelState, PadState, MasterState, Cue } from './types';
 import { Pad } from './components/Pad';
 import { MasterMeter } from './components/MasterMeter';
 import { ChannelMeter } from './components/ChannelMeter';
+import { PageShortcutsModal } from './components/PageShortcutsModal';
+import { readPageShortcuts, savePageShortcuts } from './pageShortcuts';
 
 const engine = new AudioEngine();
 
@@ -21,6 +23,14 @@ const keyRows = [
   ['q', 'w', 'e', 'r', 't', 'y', 'u', 'i', 'o', 'p', '[', ']'],
   ['a', 's', 'd', 'f', 'g', 'h', 'j', 'k', 'l', ';', "'", '\\']
 ];
+
+function assignPadSlots(pads: PadState[], columns: number) {
+  return pads.map((pad, index) => {
+    const column = index % columns;
+    const row = Math.floor(index / columns) % keyRows.length;
+    return { ...pad, channelId: column, keybind: keyRows[row][column] };
+  });
+}
 
 export default function App() {
   const longPressTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -89,6 +99,12 @@ export default function App() {
   const [runTour, setRunTour] = useState(false);
   const [showClearConfirm, setShowClearConfirm] = useState(false);
   const [currentPage, setCurrentPage] = useState(0);
+  const [pageShortcuts, setPageShortcuts] = useState(readPageShortcuts);
+  const [showPageShortcuts, setShowPageShortcuts] = useState(false);
+  const [moveSource, setMoveSource] = useState<number | null>(null);
+  const [moveStatus, setMoveStatus] = useState('');
+  const heldPadKeys = useRef(new Map<string, number>());
+  const pageBarRef = useRef<HTMLDivElement>(null);
   const [mobileTab, setMobileTab] = useState<'pads' | 'mixer' | 'master' | 'cues'>('pads');
 
   const [pads, setPads] = useState<PadState[]>(Array(120).fill(0).map((_, i) => ({
@@ -103,19 +119,7 @@ export default function App() {
 
   // Update keybinds and channel mapping when columns change
   useEffect(() => {
-    setPads(prev => prev.map((p, i) => {
-      const pageIdx = i % (visibleCols * 3);
-      const row = Math.floor(pageIdx / visibleCols);
-      const col = pageIdx % visibleCols;
-      if (row < 3 && col < 12) {
-        return { 
-          ...p, 
-          channelId: col, // Align with the channel strip below
-          keybind: keyRows[row][col] 
-        };
-      }
-      return { ...p, keybind: '' };
-    }));
+    setPads(prev => assignPadSlots(prev, visibleCols));
   }, [visibleCols]);
 
   useEffect(() => {
@@ -162,7 +166,8 @@ export default function App() {
     engine.updateMaster(master.volume, master.pan, master.high, master.mid, master.low, master.effects);
   }, [master]);
 
-  const loadDemoSamples = async () => {
+  const demoLoadGeneration = useRef(0);
+  const loadDemoSamples = async (generation: number) => {
     // Reorganized placement: Kicks/Snares on top left, Toms on next row
     const demoSamples = [
       { id: 0, url: 'https://tonejs.github.io/audio/drum-samples/acoustic-kit/kick.mp3', name: 'Acoustic Kick', trimEnd: 0.5 },
@@ -178,7 +183,8 @@ export default function App() {
     for (const sample of demoSamples) {
       try {
         const buffer = await engine.loadAudioFromUrl(sample.url);
-        setPads(prev => prev.map(p => p.id === sample.id ? {
+        if (generation !== demoLoadGeneration.current) return;
+        setPads(prev => prev.map(p => p.id === sample.id && !p.buffer ? {
           ...p,
           buffer,
           audioUrl: sample.url,
@@ -195,7 +201,8 @@ export default function App() {
   };
 
   useEffect(() => {
-    loadDemoSamples();
+    loadDemoSamples(++demoLoadGeneration.current);
+    return () => { demoLoadGeneration.current++; };
   }, []);
 
   const handleFileLoad = async (padId: number, file: File) => {
@@ -401,6 +408,9 @@ export default function App() {
           throw new Error('Invalid CuePlay project file.');
         }
 
+        demoLoadGeneration.current++;
+        engine.stopAll();
+        heldPadKeys.current.clear();
         padsRef.current.forEach((pad) => {
           if (pad.audioUrl?.startsWith('blob:')) URL.revokeObjectURL(pad.audioUrl);
         });
@@ -448,14 +458,28 @@ export default function App() {
         setCues(Array.isArray(project.cues) ? project.cues : []);
         setCurrentCueIdx(0);
 
-        // Apply metadata first immediately to update UI, clear old buffers
-        setPads(prev => prev.map(p => {
-          const loadedPad = project.pads.find((lp: any) => lp.id === p.id);
-          if (loadedPad) {
-            return { ...p, ...loadedPad, audioData: undefined, isPlaying: false, progress: 0, buffer: null, audioUrl: null };
+        setMoveSource(null);
+        const loadedById = new Map<number, Partial<PadState>>();
+        for (const saved of project.pads) {
+          if (saved && Number.isInteger(saved.id) && saved.id >= 0 && saved.id < padsRef.current.length) {
+            loadedById.set(saved.id, saved);
           }
-          return { ...p, buffer: null, audioUrl: null, name: '' };
-        }));
+        }
+        const padIds = [...loadedById.keys()];
+        setPads(prev => {
+          const currentById = new Map(prev.map(p => [p.id, p]));
+          const missingIds = prev.map(p => p.id).filter(id => !loadedById.has(id)).sort((a, b) => a - b);
+          return assignPadSlots([...padIds, ...missingIds].map(id => ({
+            ...currentById.get(id)!,
+            name: '',
+            memo: '',
+            ...loadedById.get(id),
+            isPlaying: false,
+            progress: 0,
+            buffer: null,
+            audioUrl: null,
+          })), visibleCols);
+        });
 
         // Load buffers asynchronously
         for (const lp of project.pads) {
@@ -502,6 +526,31 @@ export default function App() {
     }
   };
 
+  const swapPads = (sourceId: number, targetId: number) => {
+    if (isLoading || isSaving || sourceId === targetId) return;
+    const source = padsRef.current.find(pad => pad.id === sourceId);
+    const target = padsRef.current.find(pad => pad.id === targetId);
+    if (!source?.buffer || !target) return;
+    if (source.isPlaying || target.isPlaying || sourceId === recordingPadId || targetId === recordingPadId) {
+      setMoveStatus('再生や録音を停止してから入れ替えてください。');
+      return;
+    }
+    setPads(previous => {
+      const from = previous.findIndex(pad => pad.id === sourceId);
+      const to = previous.findIndex(pad => pad.id === targetId);
+      const next = [...previous];
+      [next[from], next[to]] = [next[to], next[from]];
+      return assignPadSlots(next, visibleCols);
+    });
+    setMoveSource(null);
+    setMoveStatus(`${source.name || '音源'}を移動しました。`);
+  };
+
+  const cancelPadMove = () => {
+    setMoveSource(null);
+    setMoveStatus('');
+  };
+
   const formatVolume = (v: number) => {
     if (v === 0) return '-∞';
     const db = 40 * Math.log10(v / 50);
@@ -514,7 +563,9 @@ export default function App() {
   }, []);
 
   const handleClearAll = () => {
+    demoLoadGeneration.current++;
     engine.stopAll();
+    setMoveSource(null);
     setPads(prev => prev.map(p => ({
       ...p,
       buffer: null,
@@ -555,6 +606,8 @@ export default function App() {
     const currentCue = list[idx];
     if (!currentCue) return;
 
+    // Safari requires the audio context to resume during the originating gesture.
+    if (engine.ctx.state !== 'running') void engine.ctx.resume().catch(console.error);
     console.log(`[CUE] Triggering Cue ${idx + 1}: ${currentCue.label}`);
 
     currentCue.actions.forEach(action => {
@@ -577,15 +630,26 @@ export default function App() {
     }
   }, [triggerPadStart, triggerPadStop]);
 
+  const totalPages = Math.max(1, Math.ceil(pads.length / padsPerPage));
+
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement || e.repeat) return;
+      if (e.defaultPrevented || e.repeat || e.isComposing || e.ctrlKey || e.metaKey || e.altKey || showPageShortcuts) return;
+      if (e.target instanceof HTMLElement && (e.target.isContentEditable || e.target.closest('input, textarea, select'))) return;
       
       const key = e.key.toLowerCase();
 
       // Stop All shortcut
       if (key === 'escape') {
+        cancelPadMove();
         handleStopAll();
+        return;
+      }
+
+      if (!e.shiftKey && (e.key === pageShortcuts.previous || e.key === pageShortcuts.next)) {
+        e.preventDefault();
+        const step = e.key === pageShortcuts.next ? 1 : -1;
+        setCurrentPage(page => Math.max(0, Math.min(totalPages - 1, page + step)));
         return;
       }
 
@@ -601,29 +665,33 @@ export default function App() {
       const pageEnd = pageStart + padsPerPage;
       const pad = padsRef.current.slice(pageStart, pageEnd).find(p => p.keybind.toLowerCase() === key);
       if (pad) {
+        heldPadKeys.current.set(e.code || key, pad.id);
         triggerPadStart(pad.id);
       }
     };
 
     const handleKeyUp = (e: KeyboardEvent) => {
-      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
-      
-      const key = e.key.toLowerCase();
-      const pageStart = currentPage * padsPerPage;
-      const pageEnd = pageStart + padsPerPage;
-      const pad = padsRef.current.slice(pageStart, pageEnd).find(p => p.keybind.toLowerCase() === key);
-      if (pad) {
-        triggerPadStop(pad.id);
+      const key = e.code || e.key.toLowerCase();
+      const padId = heldPadKeys.current.get(key);
+      if (padId !== undefined) {
+        heldPadKeys.current.delete(key);
+        triggerPadStop(padId);
       }
+    };
+    const releaseHeldPads = () => {
+      heldPadKeys.current.forEach(triggerPadStop);
+      heldPadKeys.current.clear();
     };
 
     window.addEventListener('keydown', handleKeyDown);
     window.addEventListener('keyup', handleKeyUp);
+    window.addEventListener('blur', releaseHeldPads);
     return () => {
       window.removeEventListener('keydown', handleKeyDown);
       window.removeEventListener('keyup', handleKeyUp);
+      window.removeEventListener('blur', releaseHeldPads);
     };
-  }, [triggerPadStart, triggerPadStop, handleGo, handleStopAll, currentPage, padsPerPage]);
+  }, [triggerPadStart, triggerPadStop, handleGo, handleStopAll, currentPage, padsPerPage, pageShortcuts, showPageShortcuts, totalPages]);
 
   const addPadToCue = (padId: number) => {
     const pad = pads.find(p => p.id === padId);
@@ -684,22 +752,31 @@ export default function App() {
     }
   };
 
-  const totalPages = Math.max(1, Math.ceil(pads.length / padsPerPage));
-
   useEffect(() => {
     setCurrentPage(page => Math.min(page, totalPages - 1));
   }, [totalPages]);
+
+  useEffect(() => {
+    const bar = pageBarRef.current;
+    const button = bar?.children[currentPage] as HTMLElement | undefined;
+    if (!bar || !button) return;
+    const left = button.offsetLeft;
+    const right = left + button.offsetWidth;
+    if (left < bar.scrollLeft) bar.scrollLeft = left;
+    else if (right > bar.scrollLeft + bar.clientWidth) bar.scrollLeft = right - bar.clientWidth;
+  }, [currentPage, totalPages]);
 
   return (
     <div className="fixed inset-0 bg-[#0f0f12] text-white flex flex-col p-1.5 md:p-4 pb-2 md:pb-4 font-sans overflow-hidden select-none">
       <div className="flex justify-between items-center mb-1.5 md:mb-4 shrink-0 gap-2 md:gap-4 bg-[#16161a] p-1.5 md:px-4 md:py-2 rounded-xl md:rounded-2xl border border-[#3f3f46]/30 overflow-visible lg:overflow-x-auto custom-scrollbar flex-wrap lg:flex-nowrap">
         <div className="text-[16px] md:text-2xl font-bold tracking-tighter text-[#f59e8b] px-1 md:pr-4 md:border-r border-[#3f3f46]/50 whitespace-nowrap">CuePlay</div>
         
-        <div className="flex items-center gap-1.2 bg-[#0a0a0c] p-1 rounded-xl border border-[#3f3f46]/40 flex-nowrap shrink-0 max-w-[300px] overflow-x-auto custom-scrollbar no-scrollbar">
+        <div ref={pageBarRef} className="relative flex items-center gap-1.2 bg-[#0a0a0c] p-1 rounded-xl border border-[#3f3f46]/40 flex-nowrap shrink-0 max-w-[300px] overflow-x-auto custom-scrollbar no-scrollbar">
           {Array.from({ length: totalPages }).map((_, i) => (
             <button 
               key={i}
               onClick={() => setCurrentPage(i)}
+              aria-current={currentPage === i ? 'page' : undefined}
               className={`min-w-11 min-h-11 lg:min-w-0 lg:min-h-0 px-3 md:px-4 py-1.5 text-[10px] md:text-xs font-bold rounded-lg transition-all flex-shrink-0 ${currentPage === i ? 'bg-[#8ab4f8] text-black shadow-[0_0_15px_rgba(138,180,248,0.3)]' : 'text-[#718096] hover:text-white hover:bg-[#16161a]'}`}
             >
               P{i + 1}
@@ -746,6 +823,9 @@ export default function App() {
         </div>
 
         <div className="flex w-full justify-end gap-2 items-center pt-1 border-t border-l-0 border-[#3f3f46]/50 lg:w-auto lg:justify-start lg:pt-0 lg:pl-4 lg:border-t-0 lg:border-l">
+          <button type="button" onClick={() => setShowPageShortcuts(true)} className="flex items-center justify-center bg-[#0a0a0c] hover:bg-[#16161a] border border-[#3f3f46]/40 w-11 h-11 lg:w-9 lg:h-9 rounded-xl transition-all text-[#718096] hover:text-white" title="ページ切り替えキー" aria-label="ページ切り替えキー">
+            <Keyboard size={18} aria-hidden="true" />
+          </button>
           <button onClick={() => setShowTour(true)} className="flex items-center justify-center bg-[#0a0a0c] hover:bg-[#16161a] border border-[#3f3f46]/40 w-11 h-11 lg:w-9 lg:h-9 rounded-xl transition-all text-[#718096] hover:text-white" title="ヘルプ">
             <HelpCircle size={18} />
           </button>
@@ -813,6 +893,13 @@ export default function App() {
                   onStartRecording={startRecording}
                   onStopRecording={stopRecording}
                   onAddToCue={addPadToCue}
+                  moveSource={moveSource}
+                  moveDisabled={isLoading || isSaving}
+                  onSelectMove={(id) => {
+                    setMoveSource(id === moveSource ? null : id);
+                    setMoveStatus(id === moveSource ? '' : '移動先のパッドを選んでください。');
+                  }}
+                  onSwap={swapPads}
                 />
               ))}
             </div>
@@ -1014,6 +1101,19 @@ export default function App() {
 
         </div>
       </div>
+
+      <div className={moveSource !== null ? 'absolute bottom-2 left-2 z-30 flex items-center gap-2 rounded-lg bg-[#16161a] pl-3 pr-1 text-xs' : 'sr-only'}>
+        <span role="status">{moveStatus}</span>
+        {moveSource !== null && (
+          <button type="button" className="min-h-11 rounded-lg px-2 text-[#8ab4f8] hover:bg-[#202026]" onClick={cancelPadMove}
+            onKeyDown={(event) => { if (event.key === ' ') event.stopPropagation(); }}>キャンセル</button>
+        )}
+      </div>
+
+      {showPageShortcuts && <PageShortcutsModal value={pageShortcuts} onClose={() => setShowPageShortcuts(false)} onSave={(value) => {
+        setPageShortcuts(value);
+        return savePageShortcuts(value);
+      }} />}
 
       {settingsPadId !== null && (
         <PadSettingsModal
