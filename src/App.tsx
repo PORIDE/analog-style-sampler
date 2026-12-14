@@ -14,6 +14,7 @@ import { Pad } from './components/Pad';
 import { MasterMeter } from './components/MasterMeter';
 import { ChannelMeter } from './components/ChannelMeter';
 import { PageShortcutsModal } from './components/PageShortcutsModal';
+import { CueRows } from './components/CueRows';
 import { readPageShortcuts, savePageShortcuts } from './pageShortcuts';
 import { initialPads, inferLegacyColumns, keyRows, parseProject } from './projectSettings';
 import { encodeProjectAudio, readProjectAudio } from './projectAudio';
@@ -341,7 +342,7 @@ export default function App() {
 
   const [isSaving, setIsSaving] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
-  const minPadAreaWidth = visibleCols * 88;
+  const minPadAreaWidth = visibleCols * 94;
 
   const handleSaveProject = async () => {
     if (projectBusy.current) return;
@@ -557,6 +558,21 @@ export default function App() {
     cuesRef.current = cues;
   }, [cues]);
 
+  const moveCue = (id: string, targetIndex: number) => {
+    if (projectBusy.current) return;
+    const list = cuesRef.current;
+    const from = list.findIndex(cue => cue.id === id);
+    const to = Math.max(0, Math.min(list.length - 1, targetIndex));
+    if (from < 0 || from === to) return;
+    const nextCueId = list[currentCueIdxRef.current]?.id;
+    const next = [...list];
+    const [moved] = next.splice(from, 1);
+    next.splice(to, 0, moved);
+    cuesRef.current = next;
+    setCues(next);
+    if (nextCueId !== undefined) selectCue(next.findIndex(cue => cue.id === nextCueId));
+  };
+
   const handleGo = React.useCallback(() => {
     if (reorderingRef.current || projectBusy.current) return;
     const list = cuesRef.current;
@@ -726,10 +742,10 @@ export default function App() {
 
   return (
     <div className="fixed inset-0 bg-[#0f0f12] text-white flex flex-col p-1.5 md:p-4 pb-2 md:pb-4 font-sans overflow-hidden select-none">
-      <div className="flex justify-between items-center mb-1.5 md:mb-4 shrink-0 gap-2 md:gap-4 bg-[#16161a] p-1.5 md:px-4 md:py-2 rounded-xl md:rounded-2xl border border-[#3f3f46]/30 overflow-visible lg:overflow-x-auto custom-scrollbar flex-wrap lg:flex-nowrap">
+      <div className="flex justify-between items-center mb-1.5 md:mb-4 shrink-0 gap-2 xl:gap-4 bg-[#16161a] p-1.5 md:px-4 md:py-2 rounded-xl md:rounded-2xl border border-[#3f3f46]/30 flex-wrap">
         <div className="text-[16px] md:text-2xl font-bold tracking-tighter text-[#f59e8b] px-1 md:pr-4 md:border-r border-[#3f3f46]/50 whitespace-nowrap">CuePlay</div>
         
-        <div ref={pageBarRef} className="relative flex items-center gap-1.2 bg-[#0a0a0c] p-1 rounded-xl border border-[#3f3f46]/40 flex-nowrap shrink-0 max-w-[300px] overflow-x-auto custom-scrollbar no-scrollbar">
+        <div ref={pageBarRef} className="relative flex items-center gap-1.2 bg-[#0a0a0c] p-1 rounded-xl border border-[#3f3f46]/40 flex-nowrap min-w-24 max-w-[min(300px,100%)] overflow-x-auto custom-scrollbar no-scrollbar">
           {Array.from({ length: totalPages }).map((_, i) => (
             <button 
               key={i}
@@ -742,7 +758,7 @@ export default function App() {
           ))}
         </div>
 
-        <div className="flex-1 flex items-center justify-center gap-4">
+        <div className="flex-1 flex items-center justify-center gap-4 min-w-fit">
             <button 
               onClick={handleGo}
               disabled={isLoading || isSaving || isReordering || cues.length === 0 || runEnded}
@@ -780,7 +796,7 @@ export default function App() {
           </button>
         </div>
 
-        <div className="flex w-full justify-end gap-2 items-center pt-1 border-t border-l-0 border-[#3f3f46]/50 lg:w-auto lg:justify-start lg:pt-0 lg:pl-4 lg:border-t-0 lg:border-l">
+        <div className="flex w-full flex-wrap justify-end gap-2 items-center pt-1 border-t border-l-0 border-[#3f3f46]/50 lg:w-auto lg:justify-start lg:pt-0 lg:pl-2 lg:border-t-0 lg:border-l">
           <button type="button" onClick={toggleReordering} disabled={!isReordering && (isLoading || isSaving || recordingPadId !== null)}
             aria-pressed={isReordering}
             onKeyDown={(event) => { if (event.key === ' ') event.stopPropagation(); }}
@@ -899,7 +915,7 @@ export default function App() {
           {/* Channels Section */}
           <div 
             ref={mixerRef}
-            className={`tour-channels grid gap-1.5 md:gap-2 flex-1 min-h-[16rem] md:min-h-[20rem] lg:min-h-[22rem] shrink-0 ${mobileTab !== 'mixer' ? 'hidden lg:grid' : 'grid'}`}
+            className={`tour-channels grid gap-1.5 md:gap-2 flex-1 min-h-[18rem] md:min-h-[21rem] lg:min-h-[23rem] shrink-0 ${mobileTab !== 'mixer' ? 'hidden lg:grid' : 'grid'}`}
             style={{ gridTemplateColumns: `repeat(${visibleCols}, minmax(0, 1fr))` }}
           >
             {channels.slice(0, visibleCols).map((channel) => (
@@ -921,8 +937,8 @@ export default function App() {
                     <RefreshCw size={10} />
                   </button>
                 </div>
-                <div className="flex w-full flex-1 min-h-0 gap-1 md:gap-2">
-                  <div className="flex-1 flex justify-center h-full items-center gap-1">
+                <div className="grid w-full flex-1 min-h-0 grid-cols-[minmax(0,1fr)_38px] gap-1">
+                  <div className="min-w-0 flex justify-center h-full items-center gap-0.5">
                     <Fader 
                       defaultValue={50} 
                       value={channel.volume} 
@@ -934,23 +950,23 @@ export default function App() {
                       <ChannelMeter engine={engine} channelId={channel.id} />
                     </div>
                   </div>
-                    <div className="flex flex-col justify-between items-center py-1 md:py-0 shrink-0 w-[36px] md:w-[44px] h-full">
-                      <Knob label="PAN" value={channel.pan} size={20} labelSize={7} onChange={(v) => {
+                    <div className="channel-knobs flex flex-col justify-between items-center h-full">
+                      <Knob label="PAN" value={channel.pan} size={24} labelSize={8} onChange={(v) => {
                         setChannels(prev => prev.map(c => c.id === channel.id ? { ...c, pan: v } : c));
                       }} />
-                      <Knob label="DEP" value={channel.depth} size={20} color="#8ab4f8" labelSize={7} onChange={(v) => {
+                      <Knob label="DEP" value={channel.depth} size={24} color="#8ab4f8" labelSize={8} onChange={(v) => {
                         setChannels(prev => prev.map(c => c.id === channel.id ? { ...c, depth: v } : c));
                       }} />
-                      <Knob label="PIT" value={channel.pitch} size={20} color="#f59e8b" labelSize={7} onChange={(v) => {
+                      <Knob label="PIT" value={channel.pitch} size={24} color="#f59e8b" labelSize={8} onChange={(v) => {
                         setChannels(prev => prev.map(c => c.id === channel.id ? { ...c, pitch: v } : c));
                       }} />
-                      <Knob label="HI" value={channel.high} size={20} labelSize={7} onChange={(v) => {
+                      <Knob label="HI" value={channel.high} size={24} labelSize={8} onChange={(v) => {
                         setChannels(prev => prev.map(c => c.id === channel.id ? { ...c, high: v } : c));
                       }} />
-                      <Knob label="MID" value={channel.mid} size={20} labelSize={7} onChange={(v) => {
+                      <Knob label="MID" value={channel.mid} size={24} labelSize={8} onChange={(v) => {
                         setChannels(prev => prev.map(c => c.id === channel.id ? { ...c, mid: v } : c));
                       }} />
-                      <Knob label="LOW" value={channel.low} size={20} labelSize={7} onChange={(v) => {
+                      <Knob label="LOW" value={channel.low} size={24} labelSize={8} onChange={(v) => {
                         setChannels(prev => prev.map(c => c.id === channel.id ? { ...c, low: v } : c));
                       }} />
                     </div>
@@ -964,14 +980,14 @@ export default function App() {
         </div>
 
         {/* Right Column (Cue List & Master Section) */}
-        <div className={`w-full lg:w-[280px] xl:w-[320px] flex flex-col gap-2 shrink-0 lg:min-h-[30rem] ${mobileTab === 'cues' || mobileTab === 'master' ? 'flex' : 'hidden lg:flex'}`}>
+        <div className={`w-full lg:w-[280px] xl:w-[320px] flex flex-col gap-2 shrink-0 min-h-0 lg:min-h-[30rem] ${mobileTab === 'cues' ? 'flex flex-1 lg:flex-none' : mobileTab === 'master' ? 'flex' : 'hidden lg:flex'}`}>
             
             {/* Extended Cue List */}
-            <div className={`flex-1 bg-[#16161a] rounded-xl p-3 flex flex-col min-h-0 border border-white/5 shadow-2xl overflow-hidden ${mobileTab === 'master' ? 'hidden lg:flex' : 'flex'}`}>
+            <div className={`flex-1 bg-[#16161a] rounded-xl p-2 md:p-3 flex flex-col min-h-44 lg:min-h-[9rem] border border-white/5 shadow-2xl overflow-hidden ${mobileTab === 'master' ? 'hidden lg:flex' : 'flex'}`}>
                <div className="flex items-center justify-between mb-3 shrink-0">
                  <div className="flex flex-col">
                    <span className="text-[10px] font-black italic tracking-widest text-[#f59e8b] uppercase">Cue List</span>
-                   <span className="text-[9px] font-mono text-[#718096] uppercase">{runEnded ? '最終キュー実行済み' : `${cues.length ? currentCueIdx + 1 : 0} / ${cues.length}`}</span>
+                   <span className="text-[10px] font-mono text-[#a1a1aa]">{runEnded ? '最終キュー実行済み' : cues.length ? `次のキュー ${currentCueIdx + 1} / ${cues.length}` : '0件'}</span>
                  </div>
                  {runEnded && (
                    <button type="button" onClick={() => selectCue(0)}
@@ -980,57 +996,21 @@ export default function App() {
                  )}
                </div>
 
-               <div className="flex-1 overflow-y-auto custom-scrollbar space-y-1.5 pr-1">
-                 {cues.length === 0 ? (
-                   <div className="h-full flex flex-col items-center justify-center text-center p-6 bg-[#0a0a0c] rounded-xl border border-dashed border-[#3f3f46]/30">
-                     <HelpCircle size={24} className="text-[#3f3f46] mb-2 opacity-20" />
-                     <p className="text-[10px] text-[#718096] leading-relaxed">右クリックまたは<br/>長押しでキューに追加</p>
-                   </div>
-                 ) : (
-                   cues.map((cue, idx) => (
-                     <div 
-                       key={cue.id}
-                       onClick={() => selectCue(idx)}
-                       className={`group flex items-center gap-3 p-3 rounded-xl border transition-all cursor-pointer ${
-                         idx === currentCueIdx 
-                           ? 'bg-[#f59e8b]/10 border-[#f59e8b] shadow-[0_15px_30px_rgba(245,158,139,0.1)]' 
-                           : 'bg-[#0a0a0c] border-[#3f3f46]/30 hover:border-[#718096]'
-                       }`}
-                     >
-                       <div className={`text-[10px] font-mono w-6 h-6 flex items-center justify-center rounded-md border ${
-                         idx === currentCueIdx ? 'bg-[#f59e8b] text-black border-[#f59e8b]' : 'bg-[#1a1a1e] text-[#718096] border-[#3f3f46]/30'
-                       }`}>
-                         {idx + 1}
-                       </div>
-                       <div className="flex-1 min-w-0">
-                         <input 
-                           type="text"
-                           value={cue.label}
-                           onChange={(e) => {
-                             const newLabel = e.target.value;
-                             setCues(prev => prev.map(c => c.id === cue.id ? { ...c, label: newLabel } : c));
-                           }}
-                           onClick={(e) => e.stopPropagation()}
-                           className={`w-full bg-transparent border-none p-0 text-[11px] font-bold focus:ring-0 focus:outline-none transition-colors ${idx === currentCueIdx ? 'text-[#f59e8b]' : 'text-gray-300 hover:text-white'}`}
-                         />
-                       </div>
-                       <button 
-                         onClick={(e) => {
-                           e.stopPropagation();
-                           setCues(prev => prev.filter(c => c.id !== cue.id));
-                           if (runEnded || (idx < currentCueIdx && currentCueIdx > 0)) selectCue(currentCueIdx - 1);
-                           else if (idx === currentCueIdx && idx === cues.length - 1) selectCue(Math.max(0, idx - 1));
-                         }}
-                         type="button"
-                         aria-label="キューを削除"
-                         className="min-w-11 min-h-11 flex items-center justify-center opacity-0 group-hover:opacity-100 p-2 rounded-lg hover:bg-red-500/20 text-red-500 transition-all"
-                       >
-                         <Trash2 size={12} />
-                       </button>
-                     </div>
-                   ))
-                 )}
-               </div>
+               <CueRows
+                 cues={cues}
+                 currentIndex={currentCueIdx}
+                 onSelect={selectCue}
+                 onRename={(id, label) => setCues(prev => prev.map(cue => cue.id === id ? { ...cue, label } : cue))}
+                 onRemove={index => {
+                   const next = cues.filter((_, i) => i !== index);
+                   cuesRef.current = next;
+                   setCues(next);
+                   if (runEnded) selectCue(next.length);
+                   else if (index < currentCueIdx) selectCue(currentCueIdx - 1);
+                   else if (index === currentCueIdx && index === next.length) selectCue(Math.max(0, index - 1));
+                 }}
+                 onMove={moveCue}
+               />
 
                <div className="mt-3 pt-3 border-t border-white/5 flex gap-2 shrink-0 lg:hidden">
                  <button 
@@ -1076,7 +1056,7 @@ export default function App() {
                             <span className={`text-[8px] md:text-[10px] font-bold uppercase mb-1 md:mb-2 ${isOn ? 'text-[#8ab4f8]' : 'text-[#718096]'}`}>{String(key).slice(0,3)}</span>
                             <Knob 
                               value={fx.amount} 
-                              size={24} 
+                              size={28}
                               defaultValue={0}
                               color={isOn ? "#8ab4f8" : "#3f3f46"} 
                               onChange={(v) => setMaster(prev => ({ ...prev, effects: { ...prev.effects, [key]: { ...fx, amount: v, on: v > 0 } } }))} 
@@ -1087,10 +1067,10 @@ export default function App() {
                     </div>
                     
                     <div className="master-eq flex-1 grid grid-cols-4 items-center gap-1 md:gap-2 px-1 py-2 border-t border-white/5">
-                       <Knob label="HI" value={master.high} size={28} labelSize={9} onChange={v => setMaster(p=>({...p, high:v}))} />
-                       <Knob label="MID" value={master.mid} size={28} labelSize={9} onChange={v => setMaster(p=>({...p, mid:v}))} />
-                       <Knob label="LOW" value={master.low} size={28} labelSize={9} onChange={v => setMaster(p=>({...p, low:v}))} />
-                       <Knob label="PAN" value={master.pan} size={28} labelSize={9} onChange={v => setMaster(p=>({...p, pan:v}))} />
+                       <Knob label="HI" value={master.high} size={30} labelSize={9} onChange={v => setMaster(p=>({...p, high:v}))} />
+                       <Knob label="MID" value={master.mid} size={30} labelSize={9} onChange={v => setMaster(p=>({...p, mid:v}))} />
+                       <Knob label="LOW" value={master.low} size={30} labelSize={9} onChange={v => setMaster(p=>({...p, low:v}))} />
+                       <Knob label="PAN" value={master.pan} size={30} labelSize={9} onChange={v => setMaster(p=>({...p, pan:v}))} />
                     </div>
                   </div>
                </div>

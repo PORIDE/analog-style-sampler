@@ -80,13 +80,13 @@ export const Fader: React.FC<FaderProps> = React.memo(({ value, onChange, isMast
       ref={trackRef}
       onPointerDown={handlePointerDown}
       onDoubleClick={handleDoubleClick}
-      className="relative h-full w-full min-w-[28px] md:min-w-[32px] flex justify-center touch-none cursor-pointer"
+      className="relative h-full w-full min-w-0 flex justify-center touch-none cursor-pointer"
     >
-      <div className="absolute inset-y-0 w-8 md:w-10 lg:w-12 bg-[#0a0a0c] rounded-full shadow-[inset_0_4px_12px_rgba(0,0,0,0.9)] border border-[#3f3f46]/20 pointer-events-none" />
+      <div className="absolute inset-y-0 w-8 md:w-10 lg:w-12 max-w-full bg-[#0a0a0c] rounded-full shadow-[inset_0_4px_12px_rgba(0,0,0,0.9)] border border-[#3f3f46]/20 pointer-events-none" />
       <div className="absolute top-4 bottom-4 w-1 bg-black rounded-full pointer-events-none opacity-50" />
       <div
         className={`
-          absolute w-7 md:w-8 lg:w-10 h-8 md:h-10 lg:h-12 rounded-xl shadow-[0_6px_12px_rgba(0,0,0,0.6),inset_0_1px_0_rgba(255,255,255,0.1)] flex flex-col items-center justify-center gap-1 transition-transform pointer-events-none
+          absolute w-7 md:w-8 lg:w-10 max-w-full h-8 md:h-10 lg:h-12 rounded-xl shadow-[0_6px_12px_rgba(0,0,0,0.6),inset_0_1px_0_rgba(255,255,255,0.1)] flex flex-col items-center justify-center gap-1 transition-transform pointer-events-none
           ${isMaster ? 'bg-[#f59e8b]' : 'bg-[#3f3f46]'}
         `}
         style={{ 
